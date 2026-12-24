@@ -12,6 +12,7 @@
 #include <vector>
 
 // Custom headers
+#include "../utils/arrays.hpp"
 #include "../utils/type_name.hpp"
 #include "../utils/utils.hpp"
 
@@ -74,26 +75,8 @@ public:
 		m_shape = rhs.shape();
 		m_strides = rhs.strides();
 
-		const size_t old_size = m_data.size();
-		size_t copy_size;
-
-		if(old_size > m_size) {
-			m_data.resize(m_size);
-			m_data.shrink_to_fit();
-			copy_size = m_size;
-		}
-		else {
-			m_data.reserve(m_size);
-			copy_size = old_size;
-		}
-
-		for(size_t i=0; i<copy_size; i++){
-			//if(m_data[i] != rhs[i])
-				m_data[i] = T(rhs[i]);
-		}
-
-		for(size_t i=copy_size; i<m_size; i++)
-			m_data.push_back(T(rhs[i]));
+		m_data.resize(m_size);
+		arrays::convert(m_size, rhs.data(), m_data.data());
 
 		//return *this;
 	}
@@ -174,6 +157,10 @@ public:
 		return m_data.data();
 	}	
 
+	T* data() {
+		return m_data.data();
+	}
+
 	// Iterators
 	typedef typename std::vector<T>::iterator iterator;
 	typedef typename std::vector<T>::const_iterator const_iterator;
@@ -200,25 +187,21 @@ public:
 
 	// Set tensor to zero
 	void clear() {
-		for(size_t i=0; i<m_size; i++)
-			m_data[i].clear();
+		std::fill(m_data.begin(), m_data.end(), T(0));
 
 		return;
 	}
 
 	// Set tensor with a value
 	void set(const T& value) {
-		for(size_t i=0; i<m_size; i++)
-			m_data[i] = value;
+		std::fill(m_data.begin(), m_data.end(), T(value));
 
 		return;
 	}
 
 	template <typename otherT>
 	void set(const otherT& value) {
-		T aux = T(value);
-		for(size_t i=0; i<m_size; i++)
-			m_data[i] = aux;
+		std::fill(m_data.begin(), m_data.end(), T(value));
 
 		return;
 	}
@@ -274,12 +257,7 @@ public:
 	// Assignment of arithmetic operators
 	// Addition operator
 	StdTensor<T>& operator+= (const StdTensor<T>& other){
-		size_t i;
-		const size_t other_size = other.size();
-
-		for(i=0; i<m_size; i++){
-			m_data[i] += other[i%other_size];	// TODO: WARN THAT B IS REPEATED
-		}
+		arrays::update<arrays::Add>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
 	}
@@ -291,84 +269,49 @@ public:
 
 	template <class Scalar>
 	StdTensor<T>& operator+= (const Scalar& other){
-		size_t i;
-		const T aux = T(other);
-
-		for(i=0; i<m_size; i++){
-			m_data[i] += aux;
-		}
+		arrays::binary_value<arrays::Add>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
 	}
 
 	// Subtraction operator
 	StdTensor<T>& operator-= (const StdTensor<T>& other){
-		size_t i;
-		const size_t other_size = other.size();
-
-		for(i=0; i<m_size; i++){
-			m_data[i] -= other[i%other_size];	// TODO: WARN THAT B IS REPEATED
-		}
+		arrays::update<arrays::Subtract>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
 	}
 
 	template <typename Scalar>
 	StdTensor<T>& operator-= (const Scalar& other){
-		size_t i;
-		const T aux = T(other);
-
-		for(i=0; i<m_size; i++){
-			m_data[i] -= aux;
-		}
+		arrays::binary_value<arrays::Subtract>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
 	}
 
 	// Multiplication operator
 	StdTensor<T>& operator*= (const StdTensor<T>& other){
-		size_t i;
-		const size_t other_size = other.size();
-
-		for(i=0; i<m_size; i++){
-			m_data[i] *= other[i%other_size];	// TODO: WARN THAT B IS REPEATED
-		}
+		arrays::update<arrays::Multiply>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
 	}
 
 	template <typename Scalar>
 	StdTensor<T>& operator*= (const Scalar& other){
-		size_t i;
-		const T aux = T(other);
-
-		for(i=0; i<m_size; i++){
-			m_data[i] *= aux;
-		}
+		arrays::binary_value<arrays::Multiply>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
 	}
 	
 	// Division operator
 	StdTensor<T>& operator/= (const StdTensor<T>& other){
-		size_t i;
-		const size_t other_size = other.size();
-
-		for(i=0; i<m_size; i++){
-			m_data[i] /= other[i%other_size];	// TODO: WARN THAT B IS REPEATED
-		}
+		arrays::update<arrays::Divide>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
 	}	
 
 	template <typename Scalar>
 	StdTensor<T>& operator/= (const Scalar& other){
-		size_t i;
-		const T aux = T(other);
-
-		for(i=0; i<m_size; i++){
-			m_data[i] /= aux;
-		}
+		arrays::binary_value<arrays::Divide>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
 	}

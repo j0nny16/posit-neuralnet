@@ -6,6 +6,7 @@
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../utils/arrays.hpp"
 
 // Namespaces
 using namespace sw::universal;
@@ -17,33 +18,20 @@ public:
 	template <typename T>
 	StdTensor<T> forward(StdTensor<T> x) {
 		zero.resize(x.size());
-
-		for(size_t i=0, size=x.size(); i<size; i++) {
-			if(x[i].isneg() || x[i].iszero()) {
-				x[i].setzero();
-				zero[i] = true;
-			}
-			else {
-				zero[i] = false;
-			}
-		}
+		arrays::rectify(x.size(), x.data(), zero.data());
 
 		return x;
 	}
 
 	template <typename T>
 	StdTensor<T> backward(StdTensor<T> delta) {
-		for(size_t i=0, size=delta.size(); i<size; i++){
-			if(zero[i]) {
-				delta[i].setzero();
-			}
-		}
+		arrays::clear_where(delta.size(), delta.data(), zero.data());
 
 		return delta;
 	}
 
 private:
-	std::vector<bool> zero;
+	std::vector<unsigned char> zero;
 };
 
 #endif /* RELU_HPP */

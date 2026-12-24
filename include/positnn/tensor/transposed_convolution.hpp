@@ -18,6 +18,7 @@
 #include "StdTensor.hpp"
 #include "Window.hpp"
 #include "convolution.hpp"		// reuse do_convolution
+#include "products.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
@@ -272,6 +273,16 @@ StdTensor<posit<nbits, es>> transposed_convolution2d(StdTensor<posit<nbits, es>>
 	size_t const out_h = transposed_output_size(in_h, kernel, stride, padding, output_padding_h, dilation);
 	size_t const out_w = transposed_output_size(in_w, kernel, stride, padding, output_padding_w, dilation);
 
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(vectorized::available() && (w == nullptr || !w->initialized) && !input.empty() && (bias.empty() || bias.size() == out_channels)) {
+			vectorized::Convolution const shape{batch_size, input.shape()[1], in_h, in_w, out_channels, out_h, out_w,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> output({batch_size, out_channels, out_h, out_w});
+			vectorized::transposed_convolution<nbits, es>(shape, input.data(), weight.data(), bias.empty() ? nullptr : bias.data(), output.data());
+			return output;
+		}
+	}
+
 	bool const owns = (w == nullptr);
 	if(owns)
 		w = new Window();
@@ -398,6 +409,17 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_backward_input(StdTensor<po
 	size_t const out_h = grad_output.shape()[2];
 	size_t const out_w = grad_output.shape()[3];
 
+	// The gradient of the input is a convolution of the gradient of the output
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(vectorized::available() && (w == nullptr || !w->initialized) && !grad_output.empty()) {
+			vectorized::Convolution const shape{batch_size, grad_output.shape()[1], out_h, out_w, in_channels, in_height, in_width,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> grad_input({batch_size, in_channels, in_height, in_width});
+			vectorized::convolution<nbits, es>(shape, grad_output.data(), weight.data(), nullptr, grad_input.data());
+			return grad_input;
+		}
+	}
+
 	bool const owns = (w == nullptr);
 	if(owns)
 		w = new Window();
@@ -520,6 +542,17 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_gradient(StdTensor<posit<nb
 	size_t const in_w  = input.shape()[3];
 	size_t const out_h = delta.shape()[2];
 	size_t const out_w = delta.shape()[3];
+
+	// The gradient of the same weight in a convolution that takes delta back to the input
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(vectorized::available() && (w == nullptr || !w->initialized) && !input.empty() && !delta.empty()) {
+			vectorized::Convolution const shape{input.shape()[0], out_channels, out_h, out_w, in_channels, in_h, in_w,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> dweight({in_channels, out_channels, kernel, kernel});
+			vectorized::convolution_gradient<nbits, es>(shape, delta.data(), input.data(), dweight.data());
+			return dweight;
+		}
+	}
 
 	bool const owns = (w == nullptr);
 	if(owns)

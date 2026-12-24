@@ -12,6 +12,7 @@
 #include <thread>
 #endif /* USING_LL_THREADS */
 #include <algorithm>
+#include <cstring>
 #include <universal/number/posit/posit.hpp>
 #include <unordered_map>
 #include <utility>
@@ -20,10 +21,78 @@
 // Custom headers
 #include "StdTensor.hpp"
 #include "Window.hpp"
+#include "../utils/arrays.hpp"
+#include "../utils/parallel.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
 using namespace sw::universal;
+
+// Maximum pooling without padding, on the encodings of the posits. It needs no window. Of equal maxima, the first
+// one counts. Returns false if the output has to be computed otherwise
+template <unsigned nbits, unsigned es>
+bool maximumpool2d_native(	StdTensor<posit<nbits, es>> const& input,
+							size_t const kernel_size, size_t const stride, size_t const padding,
+							std::vector<size_t>* max_idx, Window const* w,
+							StdTensor<posit<nbits, es>>& output	) {
+
+	using Posit = posit<nbits, es>;
+
+	if constexpr(arrays::is_native<Posit>) {
+		if(padding!=0 || (w!=NULL && w->initialized) || input.empty() || kernel_size==0 || kernel_size>127
+			|| input.shape()[2]<kernel_size || input.shape()[3]<kernel_size)
+			return false;
+
+		using Encoding = arrays::Encoding<Posit>;
+
+		size_t const images = input.shape()[0]*input.shape()[1];
+		size_t const height = input.shape()[2], width = input.shape()[3];
+		size_t const out_h = (height-kernel_size)/stride + 1, out_w = (width-kernel_size)/stride + 1;
+
+		output = StdTensor<Posit>({input.shape()[0], input.shape()[1], out_h, out_w});
+		if(max_idx != NULL)
+			max_idx->resize(output.size());
+
+		parallel_blocks(images, 1 + 2*arrays::block/(height*width), 1, [&](size_t const begin, size_t const end){
+			std::vector<Encoding> largest(out_w);
+			std::vector<signed char> row(out_w), column(out_w);		// of the maximum in its window
+
+			for(size_t image=begin; image<end; image++)
+				for(size_t y=0; y<out_h; y++) {
+					size_t const corner = (image*height + y*stride)*width;
+					Posit const* const in = input.data() + corner;
+					Posit* const out = output.data() + (image*out_h + y)*out_w;
+
+					// All windows of this row together, element by element
+					for(size_t x=0; x<out_w; x++) {
+						largest[x] = arrays::encoding(in[x*stride]);
+						row[x] = column[x] = 0;
+					}
+					for(size_t m=0; m<kernel_size; m++)
+						for(size_t n=(m==0) ? 1 : 0; n<kernel_size; n++) {
+							Posit const* const from = in + m*width + n;
+							for(size_t x=0; x<out_w; x++) {
+								Encoding const e = arrays::encoding(from[x*stride]);
+								bool const larger = e>largest[x];
+								largest[x] = (larger) ? e : largest[x];
+								row[x] = (larger) ? static_cast<signed char>(m) : row[x];
+								column[x] = (larger) ? static_cast<signed char>(n) : column[x];
+							}
+						}
+
+					std::memcpy(static_cast<void*>(out), largest.data(), out_w*sizeof(Posit));
+					if(max_idx != NULL) {
+						size_t* const idx = max_idx->data() + (image*out_h + y)*out_w;
+						for(size_t x=0; x<out_w; x++)
+							idx[x] = corner + x*stride + static_cast<size_t>(row[x])*width + static_cast<size_t>(column[x]);
+					}
+				}
+		});
+		return true;
+	}
+
+	return false;
+}
 
 template <unsigned nbits, unsigned es>
 void do_maxpool2d(	StdTensor<posit<nbits, es>> const& input,
@@ -128,6 +197,10 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
 	
+	StdTensor<posit<nbits, es>> result;
+	if(maximumpool2d_native<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
+		return result;
+
 	// Get windows
 	bool empty = (w==NULL);
 
@@ -218,6 +291,10 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
+
+	StdTensor<posit<nbits, es>> result;
+	if(maximumpool2d_native<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
+		return result;
 
 	bool const empty = (w==NULL);
 
@@ -388,6 +465,16 @@ StdTensor<posit<nbits, es>> maximumpool2d_backward(	StdTensor<posit<nbits, es>> 
 													std::vector<size_t> const& input_shape,
 													size_t const kernel_size, size_t const stride,
 													std::vector<size_t> const& max_idx	){
+
+	// Without overlap between windows, every element of the input is the maximum of one window at most
+	if(kernel_size <= stride) {
+		StdTensor<posit<nbits, es>> deltaN_1(input_shape);
+		parallel_blocks(max_idx.size(), arrays::block, 64, [&](size_t const begin, size_t const end){
+			for(size_t i=begin; i<end; i++)
+				deltaN_1[max_idx[i]] = deltaN[i];
+		});
+		return deltaN_1;
+	}
 
 	// If we know there is no overlap between windows, 1st algorthm, else, 2nd algorithm
 	bool const first = (kernel_size <= stride);

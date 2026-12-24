@@ -15,7 +15,9 @@
 #include <vector>
 
 // Custom headers
+#include "products.hpp"
 #include "StdTensor.hpp"
+#include "../utils/arrays.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
@@ -53,6 +55,14 @@ void fused(	StdTensor<posit<nbits, es>>& a,
 			const posit<nbits, es> beta	){
 	// TODO: throw error if size(a) != size(b)
 
+#if defined(QUIRE_MODE) && QUIRE_MODE!=0
+	// With quires, both products are exact and only their sum is rounded. For the quire, 0 * NaR is 0
+	if(!alpha.iszero() && !alpha.isnar() && !beta.iszero() && !beta.isnar()) {
+		arrays::multiply_add(a.size(), a.data(), alpha, b.data(), beta, a.data());
+		return;
+	}
+#endif /* QUIRE_MODE */
+
 	Quire<nbits, es> q;
 	bool const alpha1 = alpha.isone();
 	bool const beta1 = beta.isone();
@@ -81,14 +91,40 @@ void fused(	const StdTensor<posit<nbits, es>>& a,
 			const posit<nbits, es> alpha) {
 	// TODO: throw error if size(a) != size(b)
 
-	Quire<nbits, es> q;
 	if(alpha.isone()) {
 		c = a + b;
 	}
 	else {
-		for(size_t i=0, size=a.size(); i<size; i++)
-			c[i] = fma(a[i], alpha, b[i]);
+		arrays::multiply_add(a.size(), a.data(), alpha, b.data(), c.data());
 	}
+}
+
+// D = A * B^T + C with the vector code of the posit library, if there is any for this posit. transposed_a: a is
+// stored as A^T, transposed_b: b is stored as B. Returns false if D has to be computed otherwise
+template <unsigned nbits, unsigned es>
+bool matmul_vectorized(	StdTensor<posit<nbits, es>> const& a, bool const transposed_a,
+						StdTensor<posit<nbits, es>> const& b, bool const transposed_b,
+						StdTensor<posit<nbits, es>> const* c, StdTensor<posit<nbits, es>>& d	) {
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(!vectorized::available() || a.empty() || b.empty())
+			return false;
+
+		size_t const rows = (transposed_a) ? a.strides()[0] : a.shape()[0];
+		size_t const cols = (transposed_b) ? b.strides()[0] : b.shape()[0];
+		size_t const terms = a.size() / rows;
+		if(terms*cols != b.size() || (c != NULL && c->size() != cols))
+			return false;
+
+		d = StdTensor<posit<nbits, es>>({rows, cols});
+		vectorized::matmul<nbits, es>(	rows, cols, terms,
+										a.data(), (transposed_a) ? 1 : terms, (transposed_a) ? rows : 1,
+										b.data(), (transposed_b) ? 1 : terms, (transposed_b) ? cols : 1,
+										(c != NULL) ? c->data() : NULL, d.data()	);
+		return true;
+	}
+
+	return false;
 }
 
 #ifdef USING_LL_THREADS
@@ -148,13 +184,20 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 	StdTensor<posit<nbits, es>> c(new_shape);
 	const size_t size = c.size();
 
-	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
-	std::vector<std::thread> threads;
-	threads.reserve(max_threads);
-
 	size_t const axis_size = a.shape()[axis];
 	size_t const stride = a.strides()[axis];
 	size_t const loop_stride = axis_size*stride;
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(vectorized::available()) {
+			vectorized::dots<nbits, es>(size, a.data(), b.data(), axis_size, stride, c.data());
+			return c;
+		}
+	}
+
+	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
+	std::vector<std::thread> threads;
+	threads.reserve(max_threads);
 
 	size_t const nelem = size / max_threads;
 	size_t const nthreads_more = size % max_threads;
@@ -229,6 +272,13 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 	size_t const stride = a.strides()[axis];
 	size_t const loop_stride = axis_size*stride;
 
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(vectorized::available()) {
+			vectorized::dots<nbits, es>(c.size(), a.data(), b.data(), axis_size, stride, c.data());
+			return c;
+		}
+	}
+
 	for(i=0; i<size; i+=loop_stride) {	// loop blocks
 		for(j=0; j<stride; j++){	// loop beginning elements of block
 			for(k=i+j, l=0, q=0; l<axis_size; k+=stride, l++){	// loop elements to sum
@@ -287,6 +337,10 @@ void matmul_row_thread (const StdTensor<posit<nbits, es>>& a,
 template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, false, NULL, result))
+		return result;
+
 	const size_t rows = a.shape()[0];
 	const size_t cols = b.shape()[0];
 	const size_t stride = a.strides()[0];
@@ -347,6 +401,10 @@ StdTensor<posit<nbits, es>> matmul_row (const StdTensor<posit<nbits, es>>& a, co
 template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, false, NULL, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> c({a.shape()[0], b.shape()[0]});
 
 	Quire<nbits, es> q;
@@ -422,6 +480,10 @@ void matmul_row_add_thread (const StdTensor<posit<nbits, es>>& a,
 template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, false, &c, result))
+		return result;
+
 	const size_t rows = a.shape()[0];
 	const size_t cols = b.shape()[0];
 	const size_t stride = a.strides()[0];
@@ -493,6 +555,10 @@ StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a,
 template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, false, &c, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> d({a.shape()[0], b.shape()[0]});
 
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY
@@ -524,6 +590,10 @@ StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a,
 // Matrix multiplication
 template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b) {
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, true, NULL, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row<nbits, es>(a, bT);
 }
@@ -531,6 +601,10 @@ inline StdTensor<posit<nbits, es>> matmul (const StdTensor<posit<nbits, es>>& a,
 // Matrix multiplication of columns. Equivalent to A^T * B
 template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_col (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b) {
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, true, b, true, NULL, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> aT = transpose(a);
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row<nbits, es>(aT, bT);
@@ -539,6 +613,10 @@ inline StdTensor<posit<nbits, es>> matmul_col (const StdTensor<posit<nbits, es>>
 // Matrix multiplication and addition. Equivalent to D = A * B + C
 template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_add (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c) {
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, false, b, true, &c, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row_add<nbits, es>(a, bT, c);
 }
@@ -546,6 +624,10 @@ inline StdTensor<posit<nbits, es>> matmul_add (const StdTensor<posit<nbits, es>>
 // Matrix multiplication of columns and addition. Equivalent to D = A^T * B + C
 template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_col_add (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c) {
+	StdTensor<posit<nbits, es>> result;
+	if(matmul_vectorized<nbits, es>(a, true, b, true, &c, result))
+		return result;
+
 	StdTensor<posit<nbits, es>> aT = transpose(a);
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row_add<nbits, es>(aT, bT, c);
