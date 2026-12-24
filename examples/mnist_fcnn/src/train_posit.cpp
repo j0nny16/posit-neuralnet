@@ -1,7 +1,7 @@
 // General headers
 #include <iostream>
 #include <torch/torch.h>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <positnn/positnn>
 #include <stdio.h>
 
@@ -15,7 +15,7 @@
 #include "train_float.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // Posit configuration
 using Posit = posit<8, 2>;

@@ -35,11 +35,11 @@ Folder "examples" includes: example of CMakeLists.txt for a project, an example 
 
 ### Requirements
 
-- <a href="https://github.com/gonced8/universal" target="_blank">Fork from stillwater-sc/universal: gonced8/universal</a>
+- The accelerated fork (branch `fast-posit`) of <a href="https://github.com/stillwater-sc/universal" target="_blank">stillwater-sc/universal</a>. It adds the header `universal/number/posit/batch.hpp`, the operations on arrays of posits, which this branch uses
 - <a href="https://pytorch.org/get-started/locally/" target="_blank">PyTorch for C++ (LibTorch)</a>
 - <a href="https://github.com/hpc-ulisboa/posit-neuralnet" target="_blank">PositNN (this library)</a>
-- cmake >= v3
-- gcc >= v5
+- cmake >= v3.12
+- gcc >= v10 or clang >= v12, for C++20
 - glibc >= v2.17
 
 ### Setup
@@ -49,10 +49,9 @@ Folder "examples" includes: example of CMakeLists.txt for a project, an example 
 $ git clone https://github.com/hpc-ulisboa/posit-neuralnet.git
 ```
 
-- Clone gonced8/universal repository inside include folder
+- Put the posit library inside the include folder as `include/universal`, or name its folder when you configure a project
 ```shell
-$ cd posit-neuralnet/include
-$ git clone https://github.com/gonced8/universal.git
+$ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
 ```
 
 - Download appropriate PyTorch for C++ (LibTorch) and unzip also inside include folder
@@ -71,6 +70,7 @@ $ git clone https://github.com/gonced8/universal.git
 - Optimizer: SGD
 - Tensor class: StdTensor
 - Parallelization: multithreading with std::thread
+- Vector code (AVX2) for posits of 8, 16 and 32 bits: every result is the one of the loops with quires, bit for bit. `POSITNN_VECTORIZED=0` turns it off
 
 ## Usage
 - Copy the CMakeLists.txt inside examples and adapt to your setup, namely, the directories of universal and PositNN, and number of threads
@@ -91,7 +91,7 @@ $ cd examples/mnist_fcnn
 - (Optional) Edit CMakeLists.txt to your configuration. Configure positnn and universal path. The one given assumes that they are both inside the include folder at the repository root directory, that is, from your current path:
 ```shell
 ../../include
-../../include/universal/include
+../../include/universal/include/sw
 ```
 - Build the project. Specify absolute path to PyTorch (LibTorch) folder. This example assumes that the folder is also inside the include folder.
 ```shell

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.12 FATAL_ERROR)
 project(example)
 
 # USER flags (change here) ################################################
@@ -70,7 +70,9 @@ include_directories("${HEADER_FOLDER}")
 ###########################################################################
 
 # Include universal (posits) ##############################################
-include_directories("${CMAKE_CURRENT_LIST_DIR}/../include/universal/include")
+# Its root folder. Another copy: cmake -D UNIVERSAL_DIR=/path/to/universal
+set(UNIVERSAL_DIR "${CMAKE_CURRENT_LIST_DIR}/../include/universal" CACHE PATH "Root folder of the posit library")
+include_directories("${UNIVERSAL_DIR}/include/sw")
 ###########################################################################
 
 # Include PositNN (PyTorch for posits) ####################################
@@ -81,15 +83,15 @@ include_directories("${CMAKE_CURRENT_LIST_DIR}/../include")
 add_executable(train_float ${SRC_FOLDER}/train_float.cpp)
 target_link_libraries(train_float ${CMAKE_THREAD_LIBS_INIT})
 target_link_libraries(train_float "${TORCH_LIBRARIES}")
-set_property(TARGET train_float PROPERTY CXX_STANDARD 14)
+set_property(TARGET train_float PROPERTY CXX_STANDARD 20)
 
 add_executable(train_posit ${SRC_FOLDER}/train_posit.cpp)
 target_link_libraries(train_posit ${CMAKE_THREAD_LIBS_INIT})
 target_link_libraries(train_posit "${TORCH_LIBRARIES}")
-set_property(TARGET train_posit PROPERTY CXX_STANDARD 14)
+set_property(TARGET train_posit PROPERTY CXX_STANDARD 20)
 
 add_executable(test_posit ${SRC_FOLDER}/test_posit.cpp)
 target_link_libraries(test_posit ${CMAKE_THREAD_LIBS_INIT})
 target_link_libraries(test_posit "${TORCH_LIBRARIES}")
-set_property(TARGET test_posit PROPERTY CXX_STANDARD 14)
+set_property(TARGET test_posit PROPERTY CXX_STANDARD 20)
 ###########################################################################
