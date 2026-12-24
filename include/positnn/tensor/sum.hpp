@@ -138,8 +138,7 @@ void sum_last2_thread(	StdTensor<posit<nbits, es>> const& input,
 						size_t const nelem	){
 
 	size_t const output_end = output_begin+nelem;
-	size_t const size = output.size();
-	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : size;
+	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : input.size();
 
 	Quire<nbits, es> q;
 	size_t begin = input_begin;
@@ -177,7 +176,7 @@ StdTensor<posit<nbits, es>> sum_last2 (const StdTensor<posit<nbits, es>>& input)
 
 	StdTensor<posit<nbits, es>> output(new_shape);
 	size_t const size = output.size();
-	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : size;
+	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : input.size();
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
 	std::vector<std::thread> threads;
@@ -231,7 +230,7 @@ StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) 
 	StdTensor<posit<nbits, es>> output(new_shape);
 
 	size_t const size = output.size();
-	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : size;
+	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : input.size();
 
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY
 	size_t begin = 0;
