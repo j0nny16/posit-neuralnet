@@ -12,7 +12,6 @@
 #include <thread>
 #endif /* USING_LL_THREADS */
 #include <algorithm>
-#include <cstring>
 #include <universal/number/posit/posit.hpp>
 #include <unordered_map>
 #include <utility>
@@ -28,69 +27,139 @@
 // Namespaces
 using namespace sw::universal;
 
-// Maximum pooling without padding, on the encodings of the posits. It needs no window. Of equal maxima, the first
-// one counts. Returns false if the output has to be computed otherwise
-template <unsigned nbits, unsigned es>
-bool maximumpool2d_native(	StdTensor<posit<nbits, es>> const& input,
-							size_t const kernel_size, size_t const stride, size_t const padding,
-							std::vector<size_t>* max_idx, Window const* w,
-							StdTensor<posit<nbits, es>>& output	) {
+#if POSITNN_VECTORIZED && POSIT_BATCH_AVX2
 
+// Element k of a row of eight windows that are stride apart: p[k + x*stride] for x<8, as sign-extended encodings.
+// Reads nothing behind the last window
+template <size_t stride, unsigned nbits, unsigned es>
+POSIT_AVX2_INLINE __m256i window_column(posit<nbits, es> const* const p, size_t const k) {
+	namespace batch = sw::universal::posit_batch;
+
+	if constexpr(stride == 1)
+		return batch::load_encodings<nbits>(p+k);
+	else {
+		static_assert(stride == 2);
+		// From pairs of neighbours: the left ones for k=0, or else the right ones
+		bool const left = (k==0);
+		void const* const from = (left) ? p : p+k-1;
+		if constexpr(nbits == 32) {
+			__m256 const a = _mm256_loadu_ps(static_cast<float const*>(from)), b = _mm256_loadu_ps(static_cast<float const*>(from)+8);
+			__m256 const x = (left) ? _mm256_shuffle_ps(a, b, 0x88) : _mm256_shuffle_ps(a, b, 0xDD);
+			return _mm256_permute4x64_epi64(_mm256_castps_si256(x), 0xD8);
+		}
+		else {
+			__m256i x;
+			if constexpr(nbits == 8)
+				x = _mm256_cvtepi16_epi32(_mm_loadu_si128(static_cast<__m128i const*>(from)));
+			else
+				x = _mm256_loadu_si256(static_cast<__m256i const*>(from));
+			return _mm256_srai_epi32((left) ? _mm256_slli_epi32(x, 32-nbits) : _mm256_slli_epi32(x, 32-2*nbits), 32-nbits);
+		}
+	}
+}
+
+// The maxima of eight windows next to each other. Rows of in are row elements apart. The positions idx count from
+// at, the first window's corner, in an image with rows of width elements. Of equal maxima, the first one counts
+template <size_t kernel_size, size_t stride, unsigned nbits, unsigned es>
+POSIT_AVX2_INLINE void maximum_of_eight(posit<nbits, es> const* const in, size_t const row, size_t const width,
+										size_t const at, posit<nbits, es>* const out, size_t* const idx	) {
+	namespace batch = sw::universal::posit_batch;
+
+	__m256i largest = window_column<stride>(in, 0);
+	__m256i position = _mm256_setzero_si256();
+	for(size_t m=0; m<kernel_size; m++)
+		for(size_t k=(m==0) ? 1 : 0; k<kernel_size; k++) {
+			__m256i const x = window_column<stride>(in + m*row, k);
+			__m256i const larger = _mm256_cmpgt_epi32(x, largest);
+			largest = _mm256_max_epi32(largest, x);
+			position = _mm256_blendv_epi8(position, _mm256_set1_epi32(static_cast<int>(m*width + k)), larger);
+		}
+	batch::store_encodings<nbits>(out, largest);
+
+	if(idx != NULL) {
+		__m256i const steps = _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(static_cast<int>(stride)));
+		__m256i const first = _mm256_set1_epi64x(static_cast<long long>(at));
+		position = _mm256_add_epi32(position, steps);
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(idx), _mm256_add_epi64(first, _mm256_cvtepi32_epi64(_mm256_castsi256_si128(position))));
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(idx+4), _mm256_add_epi64(first, _mm256_cvtepi32_epi64(_mm256_extracti128_si256(position, 1))));
+	}
+}
+
+// All windows of the images first <= n < last out of input[images, height, width], of in_size posits
+template <size_t kernel_size, size_t stride, unsigned nbits, unsigned es>
+POSIT_AVX2 void maximum_of_images(	posit<nbits, es> const* const input, size_t const in_size, size_t const height, size_t const width,
+									size_t const first, size_t const last, posit<nbits, es>* const output, size_t* const max_idx	) {
+	static_assert(sizeof(size_t) == 8);
+	size_t const out_h = (height-kernel_size)/stride + 1, out_w = (width-kernel_size)/stride + 1;
+	size_t const end = last*out_h*out_w;
+	size_t constexpr span = 7*stride + kernel_size;		// elements in a row of eight windows
+
+	for(size_t n=first, o=first*out_h*out_w; n<last; n++)
+		for(size_t y=0; y<out_h; y++, o+=out_w)
+			for(size_t x=0; x<out_w; x+=8) {
+				size_t const corner = (n*height + y*stride)*width + x*stride;
+				size_t* const idx = (max_idx!=NULL) ? max_idx+o+x : NULL;
+
+				// Windows behind the end of the row make no sense, but do no harm: the next row replaces their results
+				if(o+x+8<=end && corner + (kernel_size-1)*width + span <= in_size)
+					maximum_of_eight<kernel_size, stride>(input+corner, width, width, corner, output+o+x, idx);
+				else {
+					size_t const count = std::min<size_t>(8, out_w-x);
+					posit<nbits, es> part[kernel_size*span], out[8];
+					size_t at[8];
+					for(size_t m=0; m<kernel_size; m++)
+						std::copy_n(input + corner + m*width, (count-1)*stride + kernel_size, part + m*span);
+					maximum_of_eight<kernel_size, stride>(part, span, width, corner, out, at);
+					std::copy_n(out, count, output+o+x);
+					if(idx != NULL)
+						std::copy_n(at, count, idx);
+				}
+			}
+}
+
+#endif /* POSITNN_VECTORIZED && POSIT_BATCH_AVX2 */
+
+// Maximum pooling without padding for the usual windows, with vector code. It needs no Window. Returns false if the
+// output has to be computed otherwise
+template <unsigned nbits, unsigned es>
+bool maximumpool2d_vectorized(	StdTensor<posit<nbits, es>> const& input,
+								size_t const kernel_size, size_t const stride, size_t const padding,
+								std::vector<size_t>* max_idx, Window const* w,
+								StdTensor<posit<nbits, es>>& output	) {
+#if POSITNN_VECTORIZED && POSIT_BATCH_AVX2
 	using Posit = posit<nbits, es>;
 
 	if constexpr(arrays::is_native<Posit>) {
-		if(padding!=0 || (w!=NULL && w->initialized) || input.empty() || kernel_size==0 || kernel_size>127
-			|| input.shape()[2]<kernel_size || input.shape()[3]<kernel_size)
+		if(!sw::universal::posit_batch::available() || padding!=0 || (w!=NULL && w->initialized) || input.empty())
 			return false;
-
-		using Encoding = arrays::Encoding<Posit>;
 
 		size_t const images = input.shape()[0]*input.shape()[1];
 		size_t const height = input.shape()[2], width = input.shape()[3];
-		size_t const out_h = (height-kernel_size)/stride + 1, out_w = (width-kernel_size)/stride + 1;
+		if(height<kernel_size || width<kernel_size || height*width>=(size_t(1)<<30))
+			return false;
 
-		output = StdTensor<Posit>({input.shape()[0], input.shape()[1], out_h, out_w});
+		void (*compute)(Posit const*, size_t, size_t, size_t, size_t, size_t, Posit*, size_t*) = NULL;
+		if(kernel_size==2 && stride==2)
+			compute = &maximum_of_images<2, 2, nbits, es>;
+		else if(kernel_size==3 && stride==2)
+			compute = &maximum_of_images<3, 2, nbits, es>;
+		else if(kernel_size==2 && stride==1)
+			compute = &maximum_of_images<2, 1, nbits, es>;
+		else if(kernel_size==3 && stride==1)
+			compute = &maximum_of_images<3, 1, nbits, es>;
+		else
+			return false;
+
+		output = StdTensor<Posit>({input.shape()[0], input.shape()[1], (height-kernel_size)/stride + 1, (width-kernel_size)/stride + 1});
 		if(max_idx != NULL)
 			max_idx->resize(output.size());
 
-		parallel_blocks(images, 1 + 2*arrays::block/(height*width), 1, [&](size_t const begin, size_t const end){
-			std::vector<Encoding> largest(out_w);
-			std::vector<signed char> row(out_w), column(out_w);		// of the maximum in its window
-
-			for(size_t image=begin; image<end; image++)
-				for(size_t y=0; y<out_h; y++) {
-					size_t const corner = (image*height + y*stride)*width;
-					Posit const* const in = input.data() + corner;
-					Posit* const out = output.data() + (image*out_h + y)*out_w;
-
-					// All windows of this row together, element by element
-					for(size_t x=0; x<out_w; x++) {
-						largest[x] = arrays::encoding(in[x*stride]);
-						row[x] = column[x] = 0;
-					}
-					for(size_t m=0; m<kernel_size; m++)
-						for(size_t n=(m==0) ? 1 : 0; n<kernel_size; n++) {
-							Posit const* const from = in + m*width + n;
-							for(size_t x=0; x<out_w; x++) {
-								Encoding const e = arrays::encoding(from[x*stride]);
-								bool const larger = e>largest[x];
-								largest[x] = (larger) ? e : largest[x];
-								row[x] = (larger) ? static_cast<signed char>(m) : row[x];
-								column[x] = (larger) ? static_cast<signed char>(n) : column[x];
-							}
-						}
-
-					std::memcpy(static_cast<void*>(out), largest.data(), out_w*sizeof(Posit));
-					if(max_idx != NULL) {
-						size_t* const idx = max_idx->data() + (image*out_h + y)*out_w;
-						for(size_t x=0; x<out_w; x++)
-							idx[x] = corner + x*stride + static_cast<size_t>(row[x])*width + static_cast<size_t>(column[x]);
-					}
-				}
+		parallel_blocks(images, 1 + 8*arrays::block/(height*width), 1, [&](size_t const begin, size_t const end){
+			compute(input.data(), input.size(), height, width, begin, end, output.data(), (max_idx!=NULL) ? max_idx->data() : NULL);
 		});
 		return true;
 	}
-
+#endif /* POSITNN_VECTORIZED && POSIT_BATCH_AVX2 */
 	return false;
 }
 
@@ -198,7 +267,7 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 	// TODO: check other errors
 	
 	StdTensor<posit<nbits, es>> result;
-	if(maximumpool2d_native<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
+	if(maximumpool2d_vectorized<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
 		return result;
 
 	// Get windows
@@ -293,7 +362,7 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 	// TODO: check other errors
 
 	StdTensor<posit<nbits, es>> result;
-	if(maximumpool2d_native<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
+	if(maximumpool2d_vectorized<nbits, es>(input, kernel_size, stride, padding, max_idx, w, result))
 		return result;
 
 	bool const empty = (w==NULL);

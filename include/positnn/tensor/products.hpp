@@ -1,8 +1,8 @@
 #ifndef PRODUCTS_HPP
 #define PRODUCTS_HPP
 
-// Matrix products, convolutions and their gradients on decoded posits, with the vector code of the posit
-// library (universal/number/posit/batch.hpp) and LL_THREADS threads.
+// Matrix products, convolutions and their gradients with the vector code of the posit library
+// (universal/number/posit/batch.hpp) and LL_THREADS threads.
 //
 // Every output is the exact sum of its products rounded once: what the loops with quires in matrix.hpp,
 // convolution.hpp and transposed_convolution.hpp compute, bit for bit. Those loops remain for posits without
@@ -11,7 +11,6 @@
 
 // General headers
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -46,70 +45,119 @@ inline bool available() {
 	return batch::available();
 }
 
-using Values = batch::buffer<double>;
 using Offsets = std::vector<ptrdiff_t>;
+using batch::extent;
 
-// Rows or samples that are worth a task of their own, some 20 us, if each has this many outputs of this many terms
-inline size_t worth_a_task(size_t const outputs, size_t const terms) {
-	return 1 + static_cast<size_t>(20000 / (static_cast<double>(outputs) * (1 + 0.05*static_cast<double>(terms)) + 1));
+// 0, step, 2*step, ...
+inline Offsets offsets(size_t const n, size_t const step) {
+	Offsets o(n);
+	for(size_t i=0; i<n; i++)
+		o[i] = static_cast<ptrdiff_t>(i*step);
+	return o;
 }
 
-// Values of n posits. Returns the largest magnitude, infinity if there is a NaR
+// Outputs that are worth a task of their own, some 20 us, if each has this many terms
+inline size_t worth_a_task(size_t const terms) {
+	return 1 + static_cast<size_t>(20000 / (1 + 0.04*static_cast<double>(terms)));
+}
+
+// Memory for n numbers that the thread keeps from one layer to the next. Valid until its next call
+template <typename Real>
+Real* workspace(size_t const n) {
+	static thread_local std::unique_ptr<batch::buffer<Real>> memory;
+	static thread_local size_t size = 0;
+	if(size < n) {
+		memory.reset();
+		memory.reset(new batch::buffer<Real>(n));
+		size = n;
+	}
+	return memory->data();
+}
+
+// The range of n posits
 template <unsigned nbits, unsigned es>
-double decode_all(posit<nbits, es> const* x, size_t const n, double* y) {
-	std::atomic<double> largest{0};
+extent range_of(posit<nbits, es> const* x, size_t const n) {
+	size_t constexpr block = 1<<19;
+	if(n <= block)
+		return batch::extent_of(x, n);
 
-	parallel_blocks(n, 2*arrays::block, 64, [&](size_t const begin, size_t const end){
-		double const here = batch::decode(x+begin, end-begin, y+begin);
-		double seen = largest.load(std::memory_order_relaxed);
-		while(here>seen && !largest.compare_exchange_weak(seen, here, std::memory_order_relaxed)) { }
+	std::vector<extent> parts((n+block-1) / block);
+	parallel_for(parts.size(), [&](size_t const i){
+		parts[i] = batch::extent_of(x + i*block, std::min(block, n - i*block));
 	});
+	extent all;
+	for(extent const& part : parts)
+		all = batch::join(all, part);
+	return all;
+}
 
-	return largest.load(std::memory_order_relaxed);
+// Calls function(Real()) with the shortest native type that is good for sums of so many products: float if the
+// ranges show that it holds all sums exactly, which takes a posit with 8 bits and small exponents
+template <unsigned nbits, typename Function>
+void with_native_type(extent const& a, extent const& b, size_t const terms, extent const& c, Function&& function) {
+	if constexpr(nbits == 8) {
+		if(batch::exact<float>(a, b, terms, c)) {
+			function(float());
+			return;
+		}
+	}
+	function(double());
 }
 
 // A matrix product: c(i,j) = addend(j) + sum of a(i,k)*b(j,k) over k<terms.
-// a(i,k) = a[i*a_row + k*a_column], b(j,k) = b[j*b_row + k*b_column], both without gaps, and c is stored by rows
+// a(i,k) = a[a_row[i] + a_column[k]] of a_size posits, b(j,k) likewise, and c(i,j) = c[i*c_row + j]
+template <unsigned nbits, unsigned es>
+void matmul(size_t const rows, size_t const columns, size_t const terms,
+			posit<nbits, es> const* a, size_t const a_size, Offsets const& a_row, Offsets const& a_column,
+			posit<nbits, es> const* b, size_t const b_size, Offsets const& b_row, Offsets const& b_column,
+			posit<nbits, es> const* addend, posit<nbits, es>* c, size_t const c_row	) {
+
+	using Posit = posit<nbits, es>;
+
+	extent const range_a = range_of(a, a_size), range_b = range_of(b, b_size);
+	extent const range_c = (addend != nullptr) ? range_of(addend, columns) : extent();
+	Offsets const out_row = offsets(rows, c_row);
+	batch::operand<Posit> const B{b, b_row.data(), b_column.data()};
+
+	with_native_type<nbits>(range_a, range_b, terms, range_c, [&](auto const real){
+		using Real = std::remove_const_t<decltype(real)>;
+		using Products = batch::products<nbits, es, uint8_t, Real>;
+
+		Real* const x = workspace<Real>(a_size);
+		parallel_blocks(a_size, 2*arrays::block, 64, [&](size_t const begin, size_t const end){
+			batch::decode(a+begin, end-begin, x+begin);
+		});
+		batch::operand<Real> const A{x, a_row.data(), a_column.data()};
+
+		// Threads share the output by its columns, and each prepares its own part of b, or by its rows. No two of
+		// them write to the same cache line all the time
+		size_t constexpr line = std::max<size_t>(64/sizeof(Posit), Products::width);
+		size_t const outputs = worth_a_task(terms);
+
+		if(rows<=256 && (columns>=2*line*parallel_threads() || rows*columns<2*outputs || parallel_threads()==1)) {
+			parallel_blocks(columns, outputs/rows + 1, line, [&](size_t const begin, size_t const end){
+				batch::multiply(A, range_a, rows, {b, b_row.data()+begin, b_column.data()}, range_b, end-begin, terms,
+								(addend!=nullptr) ? addend+begin : nullptr, batch::destination<Posit>{c+begin, out_row.data(), 1});
+			});
+		}
+		else {
+			Products const p(B, range_b, columns, terms, addend);
+			parallel_blocks(rows, outputs/columns + 1, batch::kernel_rows, [&](size_t const begin, size_t const end){
+				p.run(A, range_a, begin, end, {c, out_row.data(), 1});
+			});
+		}
+	});
+}
+
+// The same for a[i*a_row + k*a_column] and b[j*b_row + k*b_column], all without gaps
 template <unsigned nbits, unsigned es>
 void matmul(size_t const rows, size_t const columns, size_t const terms,
 			posit<nbits, es> const* a, size_t const a_row, size_t const a_column,
 			posit<nbits, es> const* b, size_t const b_row, size_t const b_column,
-			posit<nbits, es> const* addend, posit<nbits, es>* c) {
-
-	using Products = batch::products<nbits, es, uint8_t, double>;
-
-	Values x(rows*terms), y(columns*terms), z(columns);
-	double const largest = decode_all(a, rows*terms, x.data());
-	decode_all(b, columns*terms, y.data());
-	if(addend != nullptr)
-		batch::decode(addend, columns, z.data());
-
-	auto offsets = [](size_t const n, size_t const step){
-		Offsets o(n);
-		for(size_t i=0; i<n; i++)
-			o[i] = static_cast<ptrdiff_t>(i*step);
-		return o;
-	};
-	Offsets const x_row = offsets(rows, a_row), x_column = offsets(terms, a_column);
-	Offsets const y_row = offsets(columns, b_row), y_column = offsets(terms, b_column);
-	Offsets const c_row = offsets(rows, columns);
-	batch::operand<double> const A{x.data(), x_row.data(), x_column.data()};
-
-	size_t constexpr width = Products::width;
-
-	// Threads share the longer side of the output. With columns, each one also prepares its own part of b
-	if(columns>rows && columns>=2*width*parallel_threads()) {
-		parallel_blocks(columns, worth_a_task(rows, terms), width, [&](size_t const begin, size_t const end){
-			Products const p({y.data(), y_row.data()+begin, y_column.data()}, end-begin, terms, (addend!=nullptr) ? z.data()+begin : nullptr);
-			p.run(A, largest, 0, rows, c+begin, c_row.data(), 1);
-		});
-	}
-	else {
-		Products const p({y.data(), y_row.data(), y_column.data()}, columns, terms, (addend!=nullptr) ? z.data() : nullptr);
-		parallel_blocks(rows, worth_a_task(columns, terms), batch::kernel_rows, [&](size_t const begin, size_t const end){
-			p.run(A, largest, begin, end, c, c_row.data(), 1);
-		});
-	}
+			posit<nbits, es> const* addend, posit<nbits, es>* c	) {
+	matmul(	rows, columns, terms,
+			a, rows*terms, offsets(rows, a_row), offsets(terms, a_column),
+			b, columns*terms, offsets(columns, b_row), offsets(terms, b_column), addend, c, columns	);
 }
 
 // Images in memory with a border of zeros, wide enough for every position of a kernel
@@ -124,17 +172,24 @@ struct Canvas {
 		row(_left+_width+right), image((_top+_height+bottom)*row)
 	{ }
 
-	// Values of n images. The border of y is zero already. Returns the largest magnitude
-	template <unsigned nbits, unsigned es>
-	double decode(posit<nbits, es> const* x, size_t const n, double* y) const {
-		if(image == height*width)
-			return batch::decode(x, n*image, y);
+	// Numbers that n images take, and those behind the last one that vector code may read
+	size_t size(size_t const n) const { return n*image + 8; }
 
-		double largest = 0;
+	template <typename Real>
+	void clear(Real* y, size_t const n) const {
+		std::fill(y, y+size(n), Real(0));
+	}
+
+	// Values of n images. The border of y is zero already
+	template <typename Real, unsigned nbits, unsigned es>
+	void decode(posit<nbits, es> const* x, size_t const n, Real* y) const {
+		if(image == height*width) {
+			batch::decode(x, n*image, y);
+			return;
+		}
 		for(size_t i=0; i<n; i++)
 			for(size_t h=0; h<height; h++)
-				largest = std::max(largest, batch::decode(x + (i*height + h)*width, width, y + i*image + (top+h)*row + left));
-		return largest;
+				batch::decode(x + (i*height + h)*width, width, y + i*image + (top+h)*row + left);
 	}
 };
 
@@ -144,13 +199,22 @@ inline size_t border_after(Convolution const& C, size_t const in_size, size_t co
 	return (needed>C.padding+in_size) ? needed-C.padding-in_size : 0;
 }
 
-inline void clear(Values& x, size_t const n) {
-	std::fill(x.data(), x.data()+n, 0.0);
-}
-
 // Samples whose outputs make at least two blocks of rows for the kernel
 inline size_t samples_together(size_t const batch_size, size_t const pixels) {
 	return std::min(batch_size, (96 + pixels - 1) / pixels);
+}
+
+// Whether to compute all pixels of a line of the output together, and one output channel after the other, or all
+// channels of one pixel: which one keeps the vectors full. In cycles for one line
+template <typename Lines, typename Products>
+bool line_by_line(size_t const channels, size_t const width, size_t const terms) {
+	typename Lines::tiling const t = Lines::plan(channels, width);
+	size_t constexpr call = 20, round = 12;		// cycles for a call of a kernel, and to round 8 sums
+	size_t const panels = (channels+Products::width-1) / Products::width;
+	size_t const blocks = (terms+batch::block_terms-1) / batch::block_terms;
+	size_t const lines = terms*t.steps/2 + blocks*t.calls*call + channels*((width+7)/8)*round;
+	size_t const pixels = terms*panels*width + blocks*panels*width/batch::kernel_rows*call + width*((channels+7)/8)*(round+4);
+	return lines<=pixels;
 }
 
 // output[s,j,y,x] = bias[j] + sum of input[s,i, y*stride + ky*dilation - padding, x*stride + kx*dilation - padding] * weight[j,i,ky,kx]
@@ -158,47 +222,89 @@ template <unsigned nbits, unsigned es>
 void convolution(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
 					posit<nbits, es> const* bias, posit<nbits, es>* output	) {
 
+	using Posit = posit<nbits, es>;
+
 	size_t const terms = C.in_channels*C.kernel_h*C.kernel_w;
 	size_t const pixels = C.out_h*C.out_w;
-	Canvas const canvas(C.in_h, C.in_w, C.padding, C.padding, border_after(C, C.in_h, C.out_h, C.kernel_h), border_after(C, C.in_w, C.out_w, C.kernel_w));
+	size_t const input_size = C.in_channels*C.in_h*C.in_w;
+	size_t const output_size = C.out_channels*pixels;
+	size_t const right = border_after(C, C.in_w, C.out_w, C.kernel_w);
 
-	Values w(C.out_channels*terms), z(C.out_channels);
-	decode_all(weight, C.out_channels*terms, w.data());
-	if(bias != nullptr)
-		batch::decode(bias, C.out_channels, z.data());
+	extent const range = range_of(input, C.batch*input_size), range_w = range_of(weight, C.out_channels*terms);
+	extent const range_b = (bias != nullptr) ? range_of(bias, C.out_channels) : extent();
 
-	Offsets w_row(C.out_channels), w_column(terms), x_column(terms);
-	for(size_t j=0; j<C.out_channels; j++)
-		w_row[j] = j*terms;
-	for(size_t i=0, k=0; i<C.in_channels; i++)
-		for(size_t ky=0; ky<C.kernel_h; ky++)
-			for(size_t kx=0; kx<C.kernel_w; kx++, k++) {
-				w_column[k] = k;
-				x_column[k] = i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation;
+	with_native_type<nbits>(range, range_w, terms, range_b, [&](auto const real){
+		using Real = std::remove_const_t<decltype(real)>;
+		using Lines = batch::line_products<nbits, es, uint8_t, Real>;
+		using Products = batch::products<nbits, es, uint8_t, Real>;
+
+		Offsets const w_row = offsets(C.out_channels, terms);
+		Offsets w_column(terms), x_column(terms);
+
+		if(C.stride==1 && line_by_line<Lines, Products>(C.out_channels, C.out_w, terms)) {
+			// Terms by rows of the kernel, as a line near the border does without some of them
+			Canvas const canvas(C.in_h, C.in_w, 0, C.padding, 0, right);
+			size_t const row_terms = C.in_channels*C.kernel_w;
+			for(size_t ky=0, k=0; ky<C.kernel_h; ky++)
+				for(size_t i=0; i<C.in_channels; i++)
+					for(size_t kx=0; kx<C.kernel_w; kx++, k++) {
+						w_column[k] = (i*C.kernel_h + ky)*C.kernel_w + kx;
+						x_column[k] = i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation;
+					}
+			Lines const p({weight, w_row.data(), w_column.data()}, range_w, C.out_channels, terms, C.out_w, bias);
+
+			std::vector<typename Lines::line> lines;
+			for(size_t y=0; y<C.out_h; y++) {
+				size_t first = 0, last = C.kernel_h;
+				while(first<last && y + first*C.dilation < C.padding)
+					first++;
+				while(last>first && y + (last-1)*C.dilation >= C.padding + C.in_h)
+					last--;
+				lines.push_back({(static_cast<ptrdiff_t>(y)-static_cast<ptrdiff_t>(C.padding))*static_cast<ptrdiff_t>(canvas.row),
+								 first*row_terms, last*row_terms, static_cast<ptrdiff_t>(y*C.out_w)});
 			}
 
-	batch::products<nbits, es, uint8_t, double> const p({w.data(), w_row.data(), w_column.data()}, C.out_channels, terms, (bias!=nullptr) ? z.data() : nullptr);
-
-	// One row of the product per sample and output pixel
-	size_t const together = samples_together(C.batch, pixels);
-	Offsets x_row(together*pixels), out_row(together*pixels);
-	for(size_t s=0, r=0; s<together; s++)
-		for(size_t y=0; y<C.out_h; y++)
-			for(size_t x=0; x<C.out_w; x++, r++) {
-				x_row[r] = s*C.in_channels*canvas.image + y*C.stride*canvas.row + x*C.stride;
-				out_row[r] = s*C.out_channels*pixels + y*C.out_w + x;
-			}
-
-	size_t const samples = std::max(together, worth_a_task(pixels*C.out_channels, terms));
-	parallel_blocks(C.batch, samples, together, [&](size_t const begin, size_t const end){
-		Values x(together*C.in_channels*canvas.image);
-		clear(x, together*C.in_channels*canvas.image);
-
-		for(size_t s=begin; s<end; s+=together) {
-			size_t const n = std::min(together, end-s);
-			double const largest = canvas.decode(input + s*C.in_channels*C.in_h*C.in_w, n*C.in_channels, x.data());
-			p.run({x.data(), x_row.data(), x_column.data()}, largest, 0, n*pixels, output + s*C.out_channels*pixels, out_row.data(), pixels);
+			parallel_blocks(C.batch, worth_a_task(terms)/output_size + 1, 1, [&](size_t const begin, size_t const end){
+				Real* const x = workspace<Real>(canvas.size(C.in_channels));
+				canvas.clear(x, C.in_channels);
+				for(size_t s=begin; s<end; s++) {
+					canvas.decode(input + s*input_size, C.in_channels, x);
+					p.run(x, x_column.data(), batch::extent_of(input + s*input_size, input_size), lines.data(), lines.size(), output + s*output_size, pixels);
+				}
+			});
+			return;
 		}
+
+		// One row of the product per sample and output pixel
+		Canvas const canvas(C.in_h, C.in_w, C.padding, C.padding, border_after(C, C.in_h, C.out_h, C.kernel_h), right);
+		for(size_t i=0, k=0; i<C.in_channels; i++)
+			for(size_t ky=0; ky<C.kernel_h; ky++)
+				for(size_t kx=0; kx<C.kernel_w; kx++, k++) {
+					w_column[k] = k;
+					x_column[k] = i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation;
+				}
+		Products const p({weight, w_row.data(), w_column.data()}, range_w, C.out_channels, terms, bias);
+
+		size_t const together = samples_together(C.batch, pixels);
+		Offsets x_row(together*pixels), out_row(together*pixels);
+		for(size_t s=0, r=0; s<together; s++)
+			for(size_t y=0; y<C.out_h; y++)
+				for(size_t x=0; x<C.out_w; x++, r++) {
+					x_row[r] = s*C.in_channels*canvas.image + y*C.stride*canvas.row + x*C.stride;
+					out_row[r] = s*output_size + y*C.out_w + x;
+				}
+
+		size_t const samples = std::max(together, worth_a_task(terms)/output_size + 1);
+		parallel_blocks(C.batch, samples, together, [&](size_t const begin, size_t const end){
+			Real* const x = workspace<Real>(canvas.size(together*C.in_channels));
+			canvas.clear(x, together*C.in_channels);
+
+			for(size_t s=begin; s<end; s+=together) {
+				size_t const n = std::min(together, end-s);
+				canvas.decode(input + s*input_size, n*C.in_channels, x);
+				p.run({x, x_row.data(), x_column.data()}, batch::extent_of(input + s*input_size, n*input_size), 0, n*pixels, {output + s*output_size, out_row.data(), static_cast<ptrdiff_t>(pixels)});
+			}
+		});
 	});
 }
 
@@ -209,102 +315,177 @@ template <unsigned nbits, unsigned es>
 void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
 							posit<nbits, es> const* bias, posit<nbits, es>* output	) {
 
-	using Products = batch::products<nbits, es, uint8_t, double>;
+	using Posit = posit<nbits, es>;
 
 	size_t const kernel = C.kernel_h*C.kernel_w;
 	size_t const pixels = C.out_h*C.out_w;
+	size_t const input_size = C.in_channels*C.in_h*C.in_w;
+	size_t const output_size = C.out_channels*pixels;
+	size_t const weight_size = C.in_channels*C.out_channels*kernel;
 	size_t const s = C.stride;
 
-	// Along one axis: an output pixel y only gets terms with y + padding - k*dilation = i*stride. So pixels
-	// whose y + padding leaves the same remainder share their k, and i goes up by one from one to the next
-	struct Axis {
-		std::vector<size_t> out, k;			// pixels, and kernel positions
-		std::vector<ptrdiff_t> first, shift;	// i = first[pixel] + shift[k]
-	};
-	auto split = [&](size_t const out_size, size_t const kernel_size){
-		std::vector<Axis> axes(s);
-		for(size_t remainder=0; remainder<s; remainder++) {
-			Axis& a = axes[remainder];
-			for(size_t y=0; y<out_size; y++)
-				if((y+C.padding)%s == remainder) {
-					a.out.push_back(y);
-					a.first.push_back((y+C.padding)/s);
+	// A small input: a product of matrices whose terms are the input's pixels, with the weight inside a border
+	// of zeros that covers every distance from an input pixel to an output pixel
+	if(C.in_h*C.in_w*s*s < kernel) {
+		size_t const before_h = (C.in_h-1)*s, before_w = (C.in_w-1)*s;		// largest distance backwards, but for the padding
+		size_t const height = before_h + std::max(C.out_h+C.padding, (C.kernel_h-1)*C.dilation+1);
+		size_t const width = before_w + std::max(C.out_w+C.padding, (C.kernel_w-1)*C.dilation+1);
+		size_t const image = height*width;
+
+		std::vector<Posit> w(C.in_channels*C.out_channels*image);
+		for(size_t c=0; c<C.in_channels*C.out_channels; c++)
+			for(size_t ky=0; ky<C.kernel_h; ky++)
+				for(size_t kx=0; kx<C.kernel_w; kx++)
+					w[c*image + (before_h + ky*C.dilation)*width + before_w + kx*C.dilation] = weight[c*kernel + ky*C.kernel_w + kx];
+
+		Offsets b_row, b_column;
+		std::vector<Posit> addend;
+		for(size_t j=0; j<C.out_channels; j++)
+			for(size_t y=0; y<C.out_h; y++)
+				for(size_t x=0; x<C.out_w; x++) {
+					b_row.push_back(j*image + (before_h + y + C.padding)*width + before_w + x + C.padding);
+					if(bias != nullptr)
+						addend.push_back(bias[j]);
 				}
-			for(size_t k=0; k<kernel_size; k++) {
-				ptrdiff_t const distance = static_cast<ptrdiff_t>(remainder) - static_cast<ptrdiff_t>(k*C.dilation);
-				if(distance%static_cast<ptrdiff_t>(s) == 0) {
-					a.k.push_back(k);
-					a.shift.push_back(distance/static_cast<ptrdiff_t>(s));
+		for(size_t i=0; i<C.in_channels; i++)
+			for(size_t iy=0; iy<C.in_h; iy++)
+				for(size_t ix=0; ix<C.in_w; ix++)
+					b_column.push_back(static_cast<ptrdiff_t>(i*C.out_channels*image) - static_cast<ptrdiff_t>(iy*s*width + ix*s));
+
+		matmul(	C.batch, output_size, input_size,
+				input, C.batch*input_size, offsets(C.batch, input_size), offsets(input_size, 1),
+				w.data(), w.size(), b_row, b_column, (bias!=nullptr) ? addend.data() : nullptr, output, output_size	);
+		return;
+	}
+
+	extent const range = range_of(input, C.batch*input_size), range_w = range_of(weight, weight_size);
+	extent const range_b = (bias != nullptr) ? range_of(bias, C.out_channels) : extent();
+
+	with_native_type<nbits>(range, range_w, C.in_channels*kernel, range_b, [&](auto const real){
+		using Real = std::remove_const_t<decltype(real)>;
+		using Lines = batch::line_products<nbits, es, uint8_t, Real>;
+		using Products = batch::products<nbits, es, uint8_t, Real>;
+
+		// The border for all pixels that are asked for
+		auto border = [&](size_t const in_size, size_t const out_size, size_t const kernel_size, size_t& before, size_t& after){
+			before = (kernel_size-1)*C.dilation/s;
+			size_t const last = (out_size-1+C.padding)/s;
+			after = (last>=in_size) ? last-in_size+1 : 0;
+		};
+		size_t top, bottom, left, right;
+		border(C.in_h, C.out_h, C.kernel_h, top, bottom);
+		border(C.in_w, C.out_w, C.kernel_w, left, right);
+		Offsets const w_row = offsets(C.out_channels, kernel);
+
+		if(s==1 && line_by_line<Lines, Products>(C.out_channels, C.out_w, C.in_channels*kernel)) {
+			// Row y takes the rows y + padding - ky*dilation of the input, if they exist
+			Canvas const canvas(C.in_h, C.in_w, 0, left, 0, right);
+			size_t const row_terms = C.in_channels*C.kernel_w;
+			size_t const terms = C.kernel_h*row_terms;
+			Offsets w_column(terms), x_column(terms);
+			for(size_t ky=0, k=0; ky<C.kernel_h; ky++)
+				for(size_t i=0; i<C.in_channels; i++)
+					for(size_t kx=0; kx<C.kernel_w; kx++, k++) {
+						w_column[k] = i*C.out_channels*kernel + ky*C.kernel_w + kx;
+						x_column[k] = static_cast<ptrdiff_t>(i*canvas.image + left) - static_cast<ptrdiff_t>(ky*C.dilation*canvas.row + kx*C.dilation);
+					}
+			Lines const p({weight, w_row.data(), w_column.data()}, range_w, C.out_channels, terms, C.out_w, bias);
+
+			std::vector<typename Lines::line> lines;
+			for(size_t y=0; y<C.out_h; y++) {
+				size_t const at = y + C.padding;
+				size_t first = 0, last = C.kernel_h;
+				while(first<last && at >= C.in_h + first*C.dilation)
+					first++;
+				while(last>first && (last-1)*C.dilation > at)
+					last--;
+				lines.push_back({static_cast<ptrdiff_t>(at*canvas.row + C.padding), first*row_terms, last*row_terms, static_cast<ptrdiff_t>(y*C.out_w)});
+			}
+
+			parallel_blocks(C.batch, worth_a_task(terms)/output_size + 1, 1, [&](size_t const begin, size_t const end){
+				Real* const x = workspace<Real>(canvas.size(C.in_channels));
+				canvas.clear(x, C.in_channels);
+				for(size_t n=begin; n<end; n++) {
+					canvas.decode(input + n*input_size, C.in_channels, x);
+					p.run(x, x_column.data(), batch::extent_of(input + n*input_size, input_size), lines.data(), lines.size(), output + n*output_size, pixels);
+				}
+			});
+			return;
+		}
+
+		// Along one axis: an output pixel y only gets terms with y + padding - k*dilation = i*stride. So pixels
+		// whose y + padding leaves the same remainder share their k, and i goes up by one from one to the next
+		struct Axis {
+			std::vector<size_t> out, k;				// pixels, and kernel positions
+			std::vector<ptrdiff_t> first, shift;	// i = first[pixel] + shift[k]
+		};
+		auto split = [&](size_t const out_size, size_t const kernel_size){
+			std::vector<Axis> axes(s);
+			for(size_t remainder=0; remainder<s; remainder++) {
+				Axis& a = axes[remainder];
+				for(size_t y=0; y<out_size; y++)
+					if((y+C.padding)%s == remainder) {
+						a.out.push_back(y);
+						a.first.push_back((y+C.padding)/s);
+					}
+				for(size_t k=0; k<kernel_size; k++) {
+					ptrdiff_t const distance = static_cast<ptrdiff_t>(remainder) - static_cast<ptrdiff_t>(k*C.dilation);
+					if(distance%static_cast<ptrdiff_t>(s) == 0) {
+						a.k.push_back(k);
+						a.shift.push_back(distance/static_cast<ptrdiff_t>(s));
+					}
 				}
 			}
-		}
-		return axes;
-	};
-	std::vector<Axis> const rows = split(C.out_h, C.kernel_h), columns = split(C.out_w, C.kernel_w);
+			return axes;
+		};
+		std::vector<Axis> const rows = split(C.out_h, C.kernel_h), columns = split(C.out_w, C.kernel_w);
+		Canvas const canvas(C.in_h, C.in_w, top, left, bottom, right);
 
-	// The border for all i that are asked for
-	auto border = [&](size_t const in_size, size_t const out_size, size_t const kernel_size, size_t& before, size_t& after){
-		before = (kernel_size-1)*C.dilation/s;
-		size_t const last = (out_size-1+C.padding)/s;
-		after = (last>=in_size) ? last-in_size+1 : 0;
-	};
-	size_t top, bottom, left, right;
-	border(C.in_h, C.out_h, C.kernel_h, top, bottom);
-	border(C.in_w, C.out_w, C.kernel_w, left, right);
-	Canvas const canvas(C.in_h, C.in_w, top, left, bottom, right);
+		// One product for every pair of remainders
+		size_t const together = samples_together(C.batch, pixels);
+		struct Part {
+			Offsets w_column, x_column, x_row, out_row;
+			size_t rows_per_sample;
+			std::unique_ptr<Products> product;
+		};
+		std::vector<Part> parts;
+		parts.reserve(s*s);
+		for(Axis const& r : rows)
+			for(Axis const& c : columns) {
+				if(r.out.empty() || c.out.empty())
+					continue;
 
-	Values w(C.in_channels*C.out_channels*kernel), z(C.out_channels);
-	decode_all(weight, C.in_channels*C.out_channels*kernel, w.data());
-	if(bias != nullptr)
-		batch::decode(bias, C.out_channels, z.data());
+				parts.emplace_back();
+				Part& p = parts.back();
+				for(size_t i=0; i<C.in_channels; i++)
+					for(size_t ky=0; ky<r.k.size(); ky++)
+						for(size_t kx=0; kx<c.k.size(); kx++) {
+							p.w_column.push_back(i*C.out_channels*kernel + r.k[ky]*C.kernel_w + c.k[kx]);
+							p.x_column.push_back(static_cast<ptrdiff_t>(i*canvas.image) + r.shift[ky]*static_cast<ptrdiff_t>(canvas.row) + c.shift[kx]);
+						}
+				for(size_t n=0; n<together; n++)
+					for(size_t y=0; y<r.out.size(); y++)
+						for(size_t x=0; x<c.out.size(); x++) {
+							p.x_row.push_back((n*C.in_channels)*canvas.image + (top+r.first[y])*canvas.row + left+c.first[x]);
+							p.out_row.push_back(n*output_size + r.out[y]*C.out_w + c.out[x]);
+						}
+				p.rows_per_sample = r.out.size()*c.out.size();
+				p.product.reset(new Products({weight, w_row.data(), p.w_column.data()}, range_w, C.out_channels, p.w_column.size(), bias));
+			}
 
-	Offsets w_row(C.out_channels);
-	for(size_t j=0; j<C.out_channels; j++)
-		w_row[j] = j*kernel;
+		size_t const samples = std::max(together, worth_a_task(C.in_channels*kernel/(s*s))/output_size + 1);
+		parallel_blocks(C.batch, samples, together, [&](size_t const begin, size_t const end){
+			Real* const x = workspace<Real>(canvas.size(together*C.in_channels));
+			canvas.clear(x, together*C.in_channels);
 
-	// One product for every pair of remainders
-	size_t const together = samples_together(C.batch, pixels);
-	struct Part {
-		Offsets w_column, x_column, x_row, out_row;
-		size_t rows_per_sample;
-		std::unique_ptr<Products> product;
-	};
-	std::vector<Part> parts;
-	parts.reserve(s*s);
-	for(Axis const& r : rows)
-		for(Axis const& c : columns) {
-			if(r.out.empty() || c.out.empty())
-				continue;
-
-			parts.emplace_back();
-			Part& p = parts.back();
-			for(size_t i=0; i<C.in_channels; i++)
-				for(size_t ky=0; ky<r.k.size(); ky++)
-					for(size_t kx=0; kx<c.k.size(); kx++) {
-						p.w_column.push_back(i*C.out_channels*kernel + r.k[ky]*C.kernel_w + c.k[kx]);
-						p.x_column.push_back(static_cast<ptrdiff_t>(i*canvas.image) + r.shift[ky]*static_cast<ptrdiff_t>(canvas.row) + c.shift[kx]);
-					}
-			for(size_t n=0; n<together; n++)
-				for(size_t y=0; y<r.out.size(); y++)
-					for(size_t x=0; x<c.out.size(); x++) {
-						p.x_row.push_back((n*C.in_channels)*canvas.image + (top+r.first[y])*canvas.row + left+c.first[x]);
-						p.out_row.push_back(n*C.out_channels*pixels + r.out[y]*C.out_w + c.out[x]);
-					}
-			p.rows_per_sample = r.out.size()*c.out.size();
-			p.product.reset(new Products({w.data(), w_row.data(), p.w_column.data()}, C.out_channels, p.w_column.size(), (bias!=nullptr) ? z.data() : nullptr));
-		}
-
-	size_t const samples = std::max(together, worth_a_task(pixels*C.out_channels, C.in_channels*kernel/(s*s)));
-	parallel_blocks(C.batch, samples, together, [&](size_t const begin, size_t const end){
-		Values x(together*C.in_channels*canvas.image);
-		clear(x, together*C.in_channels*canvas.image);
-
-		for(size_t b=begin; b<end; b+=together) {
-			size_t const n = std::min(together, end-b);
-			double const largest = canvas.decode(input + b*C.in_channels*C.in_h*C.in_w, n*C.in_channels, x.data());
-			for(Part const& p : parts)
-				p.product->run({x.data(), p.x_row.data(), p.x_column.data()}, largest, 0, n*p.rows_per_sample, output + b*C.out_channels*pixels, p.out_row.data(), pixels);
-		}
+			for(size_t b=begin; b<end; b+=together) {
+				size_t const n = std::min(together, end-b);
+				canvas.decode(input + b*input_size, n*C.in_channels, x);
+				extent const here = batch::extent_of(input + b*input_size, n*input_size);
+				for(Part const& p : parts)
+					p.product->run({x, p.x_row.data(), p.x_column.data()}, here, 0, n*p.rows_per_sample, {output + b*output_size, p.out_row.data(), static_cast<ptrdiff_t>(pixels)});
+			}
+		});
 	});
 }
 
@@ -326,15 +507,12 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	Canvas const canvas(C.in_h, C.in_w, C.padding, C.padding, border_after(C, C.in_h, C.out_h, C.kernel_h), border_after(C, C.in_w, C.out_w, C.kernel_w));
 
 	// One row of the product per input channel and kernel position, one term per sample and pixel
-	Offsets x_row(rows), out_row(rows), d_row(C.out_channels);
+	Offsets x_row(rows);
+	Offsets const out_row = offsets(rows, 1), d_row = offsets(C.out_channels, pixels);
 	for(size_t i=0, r=0; i<C.in_channels; i++)
 		for(size_t ky=0; ky<C.kernel_h; ky++)
-			for(size_t kx=0; kx<C.kernel_w; kx++, r++) {
+			for(size_t kx=0; kx<C.kernel_w; kx++, r++)
 				x_row[r] = i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation;
-				out_row[r] = r;
-			}
-	for(size_t j=0; j<C.out_channels; j++)
-		d_row[j] = j*pixels;
 
 	auto columns = [&](size_t const samples, Offsets& x_column, Offsets& d_column){
 		x_column.resize(samples*pixels);
@@ -347,18 +525,24 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 				}
 	};
 	Offsets x_column, d_column;
+	batch::destination<Posit> const out{dweight, out_row.data(), static_cast<ptrdiff_t>(rows)};
 
 	// Few terms: a product of matrices
 	if(C.batch*pixels < 1024) {
-		Values x(C.batch*C.in_channels*canvas.image), d(C.batch*delta_size);
-		clear(x, C.batch*C.in_channels*canvas.image);
-		double const largest = canvas.decode(input, C.batch*C.in_channels, x.data());
-		decode_all(delta, C.batch*delta_size, d.data());
+		size_t const terms = C.batch*pixels;
+		extent const range = range_of(input, C.batch*input_size), range_d = range_of(delta, C.batch*delta_size);
 		columns(C.batch, x_column, d_column);
 
-		batch::products<nbits, es, uint8_t, double> const p({d.data(), d_row.data(), d_column.data()}, C.out_channels, C.batch*pixels);
-		parallel_blocks(rows, worth_a_task(C.out_channels, C.batch*pixels), batch::kernel_rows, [&](size_t const begin, size_t const end){
-			p.run({x.data(), x_row.data(), x_column.data()}, largest, begin, end, dweight, out_row.data(), rows);
+		with_native_type<nbits>(range, range_d, terms, extent(), [&](auto const real){
+			using Real = std::remove_const_t<decltype(real)>;
+			Real* const x = workspace<Real>(canvas.size(C.batch*C.in_channels));
+			canvas.clear(x, C.batch*C.in_channels);
+			canvas.decode(input, C.batch*C.in_channels, x);
+
+			batch::products<nbits, es, uint8_t, Real> const p({delta, d_row.data(), d_column.data()}, range_d, C.out_channels, terms);
+			parallel_blocks(rows, worth_a_task(terms)/C.out_channels + 1, 64/sizeof(Posit), [&](size_t const begin, size_t const end){
+				p.run({x, x_row.data(), x_column.data()}, range, begin, end, out);
+			});
 		});
 		return;
 	}
@@ -371,14 +555,14 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	std::vector<std::unique_ptr<Sums>> sums(n_tasks);
 	parallel_for(n_tasks, [&](size_t const t){
 		sums[t].reset(new Sums(rows, C.out_channels));
-		Values x(together*C.in_channels*canvas.image), d(together*delta_size);
-		clear(x, together*C.in_channels*canvas.image);
+		double* const x = workspace<double>(canvas.size(together*C.in_channels));
+		canvas.clear(x, together*C.in_channels);
 
 		for(size_t s=t*C.batch/n_tasks, end=(t+1)*C.batch/n_tasks; s<end; s+=together) {
 			size_t const n = std::min(together, end-s);
-			double const largest = canvas.decode(input + s*input_size, n*C.in_channels, x.data());
-			batch::decode(delta + s*delta_size, n*delta_size, d.data());
-			sums[t]->add({x.data(), x_row.data(), x_column.data()}, largest, {d.data(), d_row.data(), d_column.data()}, n*pixels);
+			canvas.decode(input + s*input_size, n*C.in_channels, x);
+			sums[t]->add(	{x, x_row.data(), x_column.data()}, batch::extent_of(input + s*input_size, n*input_size),
+							{delta + s*delta_size, d_row.data(), d_column.data()}, batch::extent_of(delta + s*delta_size, n*delta_size), n*pixels	);
 		}
 	});
 	for(size_t t=1; t<n_tasks; t++)
@@ -420,7 +604,7 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 		});
 		return to_posit(q);
 	};
-	sums[0]->round(dweight, out_row.data(), rows, settle);
+	sums[0]->round(out, settle);
 }
 
 // output[i] = sum of input[i*step + l*inc] over l<n, for i<size
