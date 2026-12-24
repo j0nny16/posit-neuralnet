@@ -333,11 +333,15 @@ struct Scattering {
 	double cycles = std::numeric_limits<double>::infinity();	// for one sample
 };
 
+// The costs are fitted to measurements of layers from 1 to 64 channels
 template <typename L>
 Scattering scattering(Convolution const& C, double const density) {
 	Scattering best;
 	if(C.dilation != 1)
 		return best;
+
+	double const inputs = static_cast<double>(C.in_channels*C.in_h*C.in_w);
+	double const outputs = static_cast<double>(C.out_channels*C.out_h*C.out_w);
 
 	for(size_t vectors=1; vectors<=batch::patch_vectors; vectors++) {
 		if(C.kernel_w > vectors*L::W)
@@ -347,8 +351,10 @@ Scattering scattering(Convolution const& C, double const density) {
 		double const groups = static_cast<double>(C.in_h * ((C.in_w+positions-1)/positions));
 		double const calls = static_cast<double>((lines+most-1) / most);
 		double const terms = density * static_cast<double>(C.in_channels*positions);
-		double const steps = std::max(0.6*static_cast<double>(lines*vectors), 4*calls);		// cycles for one term in all lines
-		double const cycles = groups*(terms*steps + 15*calls) + 1.0*static_cast<double>(C.in_channels*C.in_h*C.in_w);
+		// Cycles for one term in all lines. More for weights that do not stay in the level 1 cache
+		bool const near = (C.in_channels*lines*vectors*L::W*sizeof(typename L::Real) <= 32*1024);
+		double const steps = std::max(3 + (near ? 0.67 : 1.0)*static_cast<double>(lines*vectors), 4*calls);
+		double const cycles = groups*(terms*steps + 40*calls) + 2*inputs + 8*outputs;
 		if(cycles < best.cycles)
 			best = {vectors, positions, cycles};
 	}
@@ -555,7 +561,7 @@ void transposed_convolution(Convolution const& C, posit<nbits, es> const* input,
 		// One patch for every input that is not zero, if they are few
 		Scattering const plan = scattering<batch::lanes_of<Real>>(C, density);
 		double const products = static_cast<double>(C.in_channels*kernel*C.out_channels*pixels) / static_cast<double>(s*s);
-		if(plan.cycles < 1.3*products / (2*batch::lanes_of<Real>::W)) {
+		if(plan.cycles < 1.2*products / (2*batch::lanes_of<Real>::W) + 25*static_cast<double>(pixels)) {
 			scattered_convolution<Real>(C, plan, input, weight, bias, output, range_w, range_b);
 			return;
 		}
@@ -749,8 +755,8 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	if(C.dilation==1 && Sums::short_lines(C.kernel_w)) {
 		size_t const vectors = (C.kernel_w+3)/4, lines = C.in_channels*C.kernel_h;
 		double const density = static_cast<double>(nonzeros_of(delta, C.batch*delta_size)) / static_cast<double>(C.batch*delta_size);
-		double const all = 1.2*static_cast<double>(rows*((C.out_channels+7)/8)) + 1.5*static_cast<double>(C.out_channels);
-		double const some = static_cast<double>(C.out_channels) * (0.5 + density*(1 + 0.6*static_cast<double>(lines*vectors)));
+		double const all = 1.1*static_cast<double>(rows*((C.out_channels+7)/8)) + 18;
+		double const some = static_cast<double>(C.out_channels) * (0.7 + density*(3.4 + 0.85*static_cast<double>(lines*vectors)));
 		sparse = (some<all);
 	}
 
