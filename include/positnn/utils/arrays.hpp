@@ -17,8 +17,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 #include <universal/number/posit/posit.hpp>
 #if POSITNN_VECTORIZED
 #include <universal/number/posit/batch.hpp>
@@ -49,6 +51,33 @@ constexpr bool is_native<sw::universal::posit<nbits, es, bt>> =
 // Posits are ordered like their encodings, as signed integers
 template <typename T>
 using Encoding = std::conditional_t<sizeof(T)==1, signed char, std::conditional_t<sizeof(T)==2, short, int>>;
+
+// A sequence of T(), which is zero for a number
+template <typename T>
+struct Zeros {
+	using iterator_category = std::random_access_iterator_tag;
+	using value_type = T;
+	using difference_type = ptrdiff_t;
+	using pointer = T const*;
+	using reference = T;
+
+	ptrdiff_t i = 0;
+
+	T operator*() const { return T(); }
+	Zeros& operator++() { i++; return *this; }
+	Zeros operator++(int) { Zeros const old = *this; i++; return old; }
+	Zeros& operator+=(ptrdiff_t const n) { i += n; return *this; }
+	ptrdiff_t operator-(Zeros const& other) const { return i-other.i; }
+	bool operator==(Zeros const& other) const { return i==other.i; }
+	bool operator!=(Zeros const& other) const { return i!=other.i; }
+};
+
+// The same as std::vector<T>(n), but ten times as fast for posits of 8 bits with GCC, which sees that it can
+// clear the memory as a whole
+template <typename T>
+std::vector<T> zeros(size_t const n) {
+	return std::vector<T>(Zeros<T>{0}, Zeros<T>{static_cast<ptrdiff_t>(n)});
+}
 
 struct Add {
 	template <typename T>

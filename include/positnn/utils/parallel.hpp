@@ -40,25 +40,28 @@ public:
 	ThreadPool& operator=(ThreadPool const&) = delete;
 
 	~ThreadPool() {
-		stop = true;
+		stop.store(true, std::memory_order_relaxed);
 		wake();
 		for(std::thread& t : workers)
 			t.join();
 	}
 
-	// Calls function(context, i) for every i<n_tasks, on the workers and this thread. Returns when all are done
+	// Calls function(context, i) for every i<n_tasks, on the workers and this thread. Returns when all are done.
+	// It waits for the tasks and not for the workers: one that still sleeps holds up nobody
 	void run(size_t const n_tasks, Function const _function, void* const _context) {
-		function = _function;
-		context = _context;
-		tasks = n_tasks;
-		next.store(0, std::memory_order_relaxed);
-		busy.store(static_cast<uint32_t>(workers.size()), std::memory_order_relaxed);
+		function.store(_function, std::memory_order_relaxed);
+		context.store(_context, std::memory_order_relaxed);
+		tasks.store(static_cast<uint32_t>(n_tasks), std::memory_order_relaxed);
+		unfinished.store(static_cast<uint32_t>(n_tasks), std::memory_order_relaxed);
+
+		uint64_t const loop = (open.load(std::memory_order_relaxed) >> 32) + 1;
+		open.store((loop << 32) | n_tasks, std::memory_order_release);
 		wake();
 
 		take_tasks();
 
-		for(uint32_t left = busy.load(std::memory_order_acquire); left!=0; )
-			left = wait_for_change(busy, left);
+		for(uint32_t left = unfinished.load(std::memory_order_acquire); left!=0; )
+			left = wait_for_change(unfinished, left);
 	}
 
 private:
@@ -68,8 +71,26 @@ private:
 	}
 
 	void take_tasks() {
-		for(size_t i=next.fetch_add(1, std::memory_order_relaxed); i<tasks; i=next.fetch_add(1, std::memory_order_relaxed))
-			function(context, i);
+		uint64_t now = open.load(std::memory_order_acquire);
+		uint64_t const loop = now >> 32;
+
+		// A thread may be so late that these belong to a later loop already. Then this one has no open tasks, and
+		// the exchange below, which compares the number of the loop too, does not succeed
+		Function const f = function.load(std::memory_order_relaxed);
+		void* const c = context.load(std::memory_order_relaxed);
+		uint32_t const n = tasks.load(std::memory_order_relaxed);
+
+		uint32_t finished = 0;
+		while((now >> 32)==loop && static_cast<uint32_t>(now)!=0) {
+			if(open.compare_exchange_weak(now, now-1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+				f(c, n-static_cast<uint32_t>(now));
+				finished++;
+				now = open.load(std::memory_order_acquire);
+			}
+		}
+
+		if(finished!=0 && unfinished.fetch_sub(finished, std::memory_order_acq_rel)==finished)
+			unfinished.notify_all();
 	}
 
 	void work() {
@@ -77,20 +98,23 @@ private:
 
 		while(true) {
 			seen = wait_for_change(loops, seen);
-			if(stop)
+			if(stop.load(std::memory_order_relaxed))
 				return;
 
 			take_tasks();
-
-			if(busy.fetch_sub(1, std::memory_order_acq_rel) == 1)
-				busy.notify_all();
 		}
 	}
 
-	// Returns the first value that is not old. Stays awake for some 50 us, as the next loop usually follows
-	// soon and to wake a thread takes long, then sleeps
+	// Returns the first value that is not old. Stays awake for about a millisecond if every thread can have a
+	// processor, as the next loop usually follows soon and to wake a thread takes long, then sleeps
 	static uint32_t wait_for_change(std::atomic<uint32_t> const& value, uint32_t const old) {
-		for(int i=0; i<1500; i++) {
+#ifdef HL_THREADS
+		static int const patience = (LL_THREADS*HL_THREADS <= std::thread::hardware_concurrency()) ? 30000 : 100;
+#else
+		static int const patience = (LL_THREADS <= std::thread::hardware_concurrency()) ? 30000 : 100;
+#endif /* HL_THREADS */
+
+		for(int i=0; i<patience; i++) {
 			uint32_t const now = value.load(std::memory_order_acquire);
 			if(now != old)
 				return now;
@@ -108,16 +132,22 @@ private:
 	std::vector<std::thread> workers;
 
 	// The loop
-	Function function = nullptr;
-	void* context = nullptr;
-	size_t tasks = 0;
-	bool stop = false;
+	std::atomic<Function> function{nullptr};
+	std::atomic<void*> context{nullptr};
+	std::atomic<uint32_t> tasks{0};
+	std::atomic<bool> stop{false};
 
 	// Written by all threads, each in its own cache line
-	alignas(64) std::atomic<size_t> next{0};
-	alignas(64) std::atomic<uint32_t> loops{0};		// number of loops started
-	alignas(64) std::atomic<uint32_t> busy{0};		// workers that have not finished the loop
+	alignas(64) std::atomic<uint64_t> open{0};			// number of the loop, and below it the tasks nobody has taken
+	alignas(64) std::atomic<uint32_t> loops{0};			// changes with every loop
+	alignas(64) std::atomic<uint32_t> unfinished{0};	// tasks of the loop that are not finished
 };
+
+// The pool of the calling thread, the same one for all of its loops
+inline ThreadPool& thread_pool() {
+	static thread_local ThreadPool pool(LL_THREADS-1);
+	return pool;
+}
 
 #endif /* USING_LL_THREADS */
 
@@ -135,9 +165,8 @@ template <typename Function>
 void parallel_for(size_t const n_tasks, Function&& function) {
 #ifdef USING_LL_THREADS
 	if(n_tasks>1) {
-		static thread_local ThreadPool pool(LL_THREADS-1);
 		using F = std::remove_reference_t<Function>;
-		pool.run(n_tasks, [](void* f, size_t i){ (*static_cast<F*>(f))(i); }, const_cast<void*>(static_cast<void const*>(&function)));
+		thread_pool().run(n_tasks, [](void* f, size_t i){ (*static_cast<F*>(f))(i); }, const_cast<void*>(static_cast<void const*>(&function)));
 		return;
 	}
 #endif /* USING_LL_THREADS */

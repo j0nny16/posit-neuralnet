@@ -29,7 +29,7 @@ public:
 		m_size(std::accumulate(shape0.begin(), shape0.end(),
 			1, std::multiplies<size_t>())),
 		m_shape(shape0),
-		m_data(m_size)
+		m_data(arrays::zeros<T>(m_size))
 	{
 		compute_strides();
 	}
@@ -39,7 +39,7 @@ public:
 		m_size(size0),
 		m_shape({size0}),
 		m_strides({1}),
-		m_data(size0)
+		m_data(arrays::zeros<T>(size0))
 	{ }
 
 	/*
@@ -75,7 +75,7 @@ public:
 		m_shape = rhs.shape();
 		m_strides = rhs.strides();
 
-		m_data.resize(m_size);
+		m_data = arrays::zeros<T>(m_size);
 		arrays::convert(m_size, rhs.data(), m_data.data());
 
 		//return *this;

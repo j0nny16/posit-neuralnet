@@ -11,9 +11,13 @@
 
 // General headers
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
+#include <numeric>
 #include <vector>
 #include <universal/number/posit/posit.hpp>
 
@@ -89,6 +93,20 @@ extent range_of(posit<nbits, es> const* x, size_t const n) {
 	for(extent const& part : parts)
 		all = batch::join(all, part);
 	return all;
+}
+
+// How many of n posits are not zero
+template <unsigned nbits, unsigned es>
+size_t nonzeros_of(posit<nbits, es> const* x, size_t const n) {
+	size_t constexpr block = 1<<19;
+	if(n <= block)
+		return batch::count_nonzeros(x, n);
+
+	std::vector<size_t> parts((n+block-1) / block);
+	parallel_for(parts.size(), [&](size_t const i){
+		parts[i] = batch::count_nonzeros(x + i*block, std::min(block, n - i*block));
+	});
+	return std::accumulate(parts.begin(), parts.end(), size_t(0));
 }
 
 // Calls function(Real()) with the shortest native type that is good for sums of so many products: float if the
@@ -308,6 +326,173 @@ void convolution(	Convolution const& C, posit<nbits, es> const* input, posit<nbi
 	});
 }
 
+// How to add the patches of the pixels that are not zero: those of `positions` neighbours in all input channels go
+// to the same `vectors` of every line of the output
+struct Scattering {
+	size_t vectors = 0, positions = 0;
+	double cycles = std::numeric_limits<double>::infinity();	// for one sample
+};
+
+template <typename L>
+Scattering scattering(Convolution const& C, double const density) {
+	Scattering best;
+	if(C.dilation != 1)
+		return best;
+
+	for(size_t vectors=1; vectors<=batch::patch_vectors; vectors++) {
+		if(C.kernel_w > vectors*L::W)
+			continue;
+		size_t const positions = std::min((vectors*L::W - C.kernel_w)/C.stride + 1, C.in_w);
+		size_t const most = batch::patch_lines(vectors), lines = C.out_channels*C.kernel_h;
+		double const groups = static_cast<double>(C.in_h * ((C.in_w+positions-1)/positions));
+		double const calls = static_cast<double>((lines+most-1) / most);
+		double const terms = density * static_cast<double>(C.in_channels*positions);
+		double const steps = std::max(0.6*static_cast<double>(lines*vectors), 4*calls);		// cycles for one term in all lines
+		double const cycles = groups*(terms*steps + 15*calls) + 1.0*static_cast<double>(C.in_channels*C.in_h*C.in_w);
+		if(cycles < best.cycles)
+			best = {vectors, positions, cycles};
+	}
+	return best;
+}
+
+template <typename Real, unsigned nbits, unsigned es>
+void scattered_convolution(	Convolution const& C, Scattering const& plan, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+							posit<nbits, es> const* bias, posit<nbits, es>* output, extent const& range_w, extent const& range_b	) {
+
+	using Posit = posit<nbits, es>;
+	using L = batch::lanes_of<Real>;
+
+	size_t const kernel = C.kernel_h*C.kernel_w;
+	size_t const pixels = C.out_h*C.out_w;
+	size_t const input_size = C.in_channels*C.in_h*C.in_w;
+	size_t const output_size = C.out_channels*pixels;
+
+	size_t const m = plan.positions, step = m*C.stride, span = plan.vectors*L::W;
+	size_t const blocks = (C.in_w+m-1) / m;		// of neighbours in a row of the input
+
+	// The weight with zeros around every row, so that a vector of it can start at any of the m positions
+	size_t const margin = (m-1)*C.stride, w_row = margin+span, w_channel = C.kernel_h*w_row, w_output = C.in_channels*w_channel;
+	batch::buffer<Real> w(C.out_channels*w_output);
+	std::fill(w.data(), w.data()+C.out_channels*w_output, Real(0));
+	std::vector<double> weights(C.out_channels, 0.0);
+	std::vector<Real> decoded(kernel);
+	for(size_t i=0; i<C.in_channels; i++)
+		for(size_t j=0; j<C.out_channels; j++) {
+			batch::decode(weight + (i*C.out_channels + j)*kernel, kernel, decoded.data());
+			for(size_t ky=0; ky<C.kernel_h; ky++)
+				for(size_t kx=0; kx<C.kernel_w; kx++) {
+					Real const x = decoded[ky*C.kernel_w + kx];
+					w[j*w_output + i*w_channel + ky*w_row + margin + kx] = x;
+					weights[j] += std::fabs(static_cast<double>(x));
+				}
+		}
+	std::vector<int32_t> place(std::max<size_t>(C.in_channels*m, 8));
+	for(size_t i=0, k=0; i<C.in_channels; i++)
+		for(size_t a=0; a<m; a++, k++)
+			place[k] = static_cast<int32_t>(i*w_channel + (m-1-a)*C.stride);
+
+	// The output with a border for all patches, and the parts of its lines that a call of the kernel adds to
+	size_t const height = std::max((C.in_h-1)*C.stride + C.kernel_h, C.padding+C.out_h);
+	size_t const width = std::max((blocks-1)*step + span, C.padding+C.out_w) + 8;
+	size_t const n_lines = C.out_channels*C.kernel_h, most = batch::patch_lines(plan.vectors);
+	size_t const calls = (n_lines+most-1) / most;
+	Offsets line(n_lines), to(n_lines);
+	for(size_t j=0, l=0; j<C.out_channels; j++)
+		for(size_t ky=0; ky<C.kernel_h; ky++, l++) {
+			line[l] = j*w_output + ky*w_row;
+			to[l] = (j*height + ky)*width;
+		}
+
+	double heaviest = 0;
+	for(double const x : weights)
+		batch::raise(heaviest, x);
+	size_t const terms = C.in_channels*m;
+	double const chain = std::min<double>(terms, batch::block_terms) + C.kernel_h*(span/step+1.0)*((terms+batch::block_terms-1)/batch::block_terms) + 4;
+
+	parallel_blocks(C.batch, worth_a_task(kernel)/output_size + 1, 1, [&](size_t const begin, size_t const end){
+		size_t const groups = C.in_h*blocks;
+		Real* const sums = workspace<Real>(C.out_channels*height*width);
+		std::vector<Posit> x(groups*terms), values(groups*terms+8);
+		std::vector<int32_t> places(groups*terms+8);
+		std::vector<Real> numbers(groups*terms+8), bound(C.out_w+8);
+		std::vector<size_t> first(groups+1);
+		batch::rounding<nbits, es, uint8_t, Real> round(1, (C.out_w+7)/8*8);
+
+		for(size_t s=begin; s<end; s++) {
+			// The input with its channels next to each other, and of that what is not zero
+			Posit const* const in = input + s*input_size;
+			for(size_t i=0; i<C.in_channels; i++)
+				for(size_t y=0; y<C.in_h; y++) {
+					Posit const* const from = in + (i*C.in_h + y)*C.in_w;
+					Posit* const row = x.data() + y*blocks*terms + i*m;
+					size_t b = 0;
+					if(m == 4)
+						for(; (b+1)*4<=C.in_w; b++)
+							std::memcpy(static_cast<void*>(row + b*terms), from + b*4, 4*sizeof(Posit));
+					else if(m == 2)
+						for(; (b+1)*2<=C.in_w; b++)
+							std::memcpy(static_cast<void*>(row + b*terms), from + b*2, 2*sizeof(Posit));
+					for(; b<blocks; b++)
+						for(size_t a=0; a<m; a++)
+							row[b*terms + a] = (b*m+a<C.in_w) ? from[b*m+a] : Posit(0);
+				}
+			for(size_t g=0; g<groups; g++)
+				first[g+1] = first[g] + batch::nonzeros(x.data() + g*terms, terms, place.data(), 0, values.data()+first[g], places.data()+first[g]);
+			batch::decode(values.data(), first[groups], numbers.data());
+
+			for(size_t j=0; j<C.out_channels; j++)
+				std::fill_n(sums + j*height*width, height*width, (bias!=nullptr) ? Real(bias[j]) : Real(0));
+
+			for(size_t c=0; c<calls; c++) {
+				size_t const l = c*n_lines/calls, count = (c+1)*n_lines/calls - l;
+				auto const add = batch::patch_kernel_for<L>(count, plan.vectors);
+				for(size_t y=0, g=0; y<C.in_h; y++)
+					for(size_t b=0; b<blocks; b++, g++)
+						for(size_t k=first[g]; k<first[g+1]; k+=batch::block_terms)
+							add(std::min(first[g+1]-k, batch::block_terms), numbers.data()+k, places.data()+k, w.data(), line.data()+l,
+								sums + y*C.stride*width + b*step, to.data()+l);
+			}
+
+			extent const range = batch::extent_of(in, input_size);
+			bool const exact_sums = batch::exact<Real>(range.largest*heaviest + range_b.largest, std::min(range.unit*range_w.unit, range_b.unit));
+			for(size_t j=0; j<C.out_channels; j++) {
+				Posit const c = (bias!=nullptr) ? bias[j] : Posit(0);
+				if(!exact_sums)
+					std::fill(bound.begin(), bound.end(), static_cast<Real>(chain*1.0001*L::unit*(range.largest*weights[j] + std::fabs(static_cast<double>(c)))));
+
+				for(size_t y=0; y<C.out_h; y++) {
+					Real const* const from = sums + (j*height + y + C.padding)*width + C.padding;
+					Posit* const out = output + s*output_size + (j*C.out_h + y)*C.out_w;
+					if(exact_sums) {
+						batch::encode_line(from, C.out_w, out);
+						continue;
+					}
+					ptrdiff_t const zero = 0;
+					round.run(from, bound.data(), 1, C.out_w, {out, &zero, 1}, 0, nullptr, [&](size_t, size_t const column) -> Posit {
+						// All terms that are not zero
+						std::vector<Posit> a, b;
+						for(size_t ky=0; ky<C.kernel_h; ky++)
+							for(size_t kx=0; kx<C.kernel_w; kx++) {
+								size_t const at_y = y+C.padding-ky, at_x = column+C.padding-kx;
+								if(ky>y+C.padding || kx>column+C.padding || at_y%C.stride!=0 || at_x%C.stride!=0 || at_y/C.stride>=C.in_h || at_x/C.stride>=C.in_w)
+									continue;
+								for(size_t i=0; i<C.in_channels; i++) {
+									Posit const d = in[(i*C.in_h + at_y/C.stride)*C.in_w + at_x/C.stride];
+									if(d.iszero())
+										continue;
+									a.push_back(d);
+									b.push_back(weight[((i*C.out_channels + j)*C.kernel_h + ky)*C.kernel_w + kx]);
+								}
+							}
+						Offsets const all = offsets(a.size(), 1);
+						return batch::settle_dot(a.data(), all.data(), b.data(), all.data(), a.size(), c);
+					});
+				}
+			}
+		}
+	});
+}
+
 // The transposed convolution: the sum of input[s,i,iy,ix] * weight[i,j,ky,kx] over all terms that reach
 // output[s,j,y,x], where y = iy*stride + ky*dilation - padding, x likewise. in_ and out_ in C are those of
 // the transposed convolution
@@ -360,11 +545,20 @@ void transposed_convolution(Convolution const& C, posit<nbits, es> const* input,
 
 	extent const range = range_of(input, C.batch*input_size), range_w = range_of(weight, weight_size);
 	extent const range_b = (bias != nullptr) ? range_of(bias, C.out_channels) : extent();
+	double const density = static_cast<double>(nonzeros_of(input, C.batch*input_size)) / static_cast<double>(C.batch*input_size);
 
 	with_native_type<nbits>(range, range_w, C.in_channels*kernel, range_b, [&](auto const real){
 		using Real = std::remove_const_t<decltype(real)>;
 		using Lines = batch::line_products<nbits, es, uint8_t, Real>;
 		using Products = batch::products<nbits, es, uint8_t, Real>;
+
+		// One patch for every input that is not zero, if they are few
+		Scattering const plan = scattering<batch::lanes_of<Real>>(C, density);
+		double const products = static_cast<double>(C.in_channels*kernel*C.out_channels*pixels) / static_cast<double>(s*s);
+		if(plan.cycles < 1.3*products / (2*batch::lanes_of<Real>::W)) {
+			scattered_convolution<Real>(C, plan, input, weight, bias, output, range_w, range_b);
+			return;
+		}
 
 		// The border for all pixels that are asked for
 		auto border = [&](size_t const in_size, size_t const out_size, size_t const kernel_size, size_t& before, size_t& after){
@@ -549,7 +743,30 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 
 	// Many terms: every task sums over a part of the samples
 	size_t const together = std::min(C.batch, (512 + pixels - 1) / pixels);
-	columns(together, x_column, d_column);
+
+	// Without the pixels where delta is zero? In cycles for one pixel
+	bool sparse = false;
+	if(C.dilation==1 && Sums::short_lines(C.kernel_w)) {
+		size_t const vectors = (C.kernel_w+3)/4, lines = C.in_channels*C.kernel_h;
+		double const density = static_cast<double>(nonzeros_of(delta, C.batch*delta_size)) / static_cast<double>(C.batch*delta_size);
+		double const all = 1.2*static_cast<double>(rows*((C.out_channels+7)/8)) + 1.5*static_cast<double>(C.out_channels);
+		double const some = static_cast<double>(C.out_channels) * (0.5 + density*(1 + 0.6*static_cast<double>(lines*vectors)));
+		sparse = (some<all);
+	}
+
+	Offsets lines;							// from the corner of a patch to its rows
+	std::vector<int32_t> corner;			// from the first pixel to the patch of every other one
+	if(sparse) {
+		for(size_t i=0; i<C.in_channels; i++)
+			for(size_t ky=0; ky<C.kernel_h; ky++)
+				lines.push_back(i*canvas.image + ky*canvas.row);
+		corner.resize(std::max<size_t>(pixels, 8));
+		for(size_t y=0, k=0; y<C.out_h; y++)
+			for(size_t x=0; x<C.out_w; x++, k++)
+				corner[k] = static_cast<int32_t>(y*C.stride*canvas.row + x*C.stride);
+	}
+	else
+		columns(together, x_column, d_column);
 
 	size_t const n_tasks = std::min(parallel_threads(), C.batch/together);
 	std::vector<std::unique_ptr<Sums>> sums(n_tasks);
@@ -557,12 +774,29 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 		sums[t].reset(new Sums(rows, C.out_channels));
 		double* const x = workspace<double>(canvas.size(together*C.in_channels));
 		canvas.clear(x, together*C.in_channels);
+		size_t const most = (sparse) ? together*pixels+8 : 0;
+		std::vector<Posit> values(most);
+		std::vector<int32_t> places(most);
+		std::vector<double> numbers(most);
 
 		for(size_t s=t*C.batch/n_tasks, end=(t+1)*C.batch/n_tasks; s<end; s+=together) {
 			size_t const n = std::min(together, end-s);
 			canvas.decode(input + s*input_size, n*C.in_channels, x);
-			sums[t]->add(	{x, x_row.data(), x_column.data()}, batch::extent_of(input + s*input_size, n*input_size),
-							{delta + s*delta_size, d_row.data(), d_column.data()}, batch::extent_of(delta + s*delta_size, n*delta_size), n*pixels	);
+			Posit const* const d = delta + s*delta_size;
+			extent const range = batch::extent_of(input + s*input_size, n*input_size), range_d = batch::extent_of(d, n*delta_size);
+
+			if(!sparse) {
+				sums[t]->add({x, x_row.data(), x_column.data()}, range, {d, d_row.data(), d_column.data()}, range_d, n*pixels);
+				continue;
+			}
+			for(size_t j=0; j<C.out_channels; j++) {
+				size_t terms = 0;
+				for(size_t m=0; m<n; m++)
+					terms += batch::nonzeros(	d + m*delta_size + j*pixels, pixels, corner.data(), static_cast<int32_t>(m*C.in_channels*canvas.image),
+												values.data()+terms, places.data()+terms	);
+				batch::decode(values.data(), terms, numbers.data());
+				sums[t]->add(j, x, range, places.data(), lines.data(), C.kernel_w, numbers.data(), range_d, terms);
+			}
 		}
 	});
 	for(size_t t=1; t<n_tasks; t++)
