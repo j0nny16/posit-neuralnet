@@ -2,7 +2,7 @@
 #define BACKSCALE_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -13,7 +13,7 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 enum class BackScaleMode {Loss, LogLoss, MultiLog, Mix, Before, After, Half};
 
@@ -231,7 +231,7 @@ private:
 			sum += Quire_mul(FactorsT(n[i]), FactorsT(running_std[i]));
 		}
 
-		convert(sum.to_value(), aux);
+		aux = to_posit(sum);
 		if(aux.iszero())
 			aux = 1;
 		else
@@ -258,7 +258,7 @@ private:
 		}
 
 		FactorsT aux;
-		convert(sum.to_value(), aux);
+		aux = to_posit(sum);
 
 		if(aux.iszero())
 			aux = 1;
@@ -301,7 +301,7 @@ private:
 			}
 
 			FactorsT factor;
-			convert(sum.to_value(), factor);
+			factor = to_posit(sum);
 
 			if(factor.iszero()) {
 				factor = 1;

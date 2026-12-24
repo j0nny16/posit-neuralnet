@@ -2,14 +2,14 @@
 #define SIGMOID_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
 #include "../utils/utils.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename ForwardT, typename BackwardT=ForwardT>
 class Sigmoid {
@@ -60,8 +60,7 @@ public:
 		BackwardT pOne(1);
 
 		for(size_t i=0, size=dx.size(); i<size; i++) {
-			convert( fam_corrected(pOne, -output[i], output[i]) ,
-					 dx[i] );
+			dx[i] = fam_corrected(pOne, -output[i], output[i]);
 		}
 		
 		return dx;

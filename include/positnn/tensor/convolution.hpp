@@ -11,7 +11,7 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -20,10 +20,10 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // Algorithm for a convolution
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void do_convolution(StdTensor<posit<nbits, es>> const& input,
 					StdTensor<posit<nbits, es>> const& kernel,
 					Quire<nbits, es>& output, Window const& w,
@@ -50,7 +50,7 @@ void do_convolution(StdTensor<posit<nbits, es>> const& input,
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 							StdTensor<posit<nbits, es>> const& weight,
 							StdTensor<posit<nbits, es>> const& bias,
@@ -113,7 +113,7 @@ void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), output[output_channel+idx]);
+				output[output_channel+idx] = to_posit(q);
 			}
 				
 			weight_out_channel += weight_out_channel_stride;
@@ -125,7 +125,7 @@ void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& input,
 											StdTensor<posit<nbits, es>> const& weight,
 											StdTensor<posit<nbits, es>> const& bias,
@@ -212,7 +212,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& input,
 											StdTensor<posit<nbits, es>> const& weight,
 											StdTensor<posit<nbits, es>> const& bias,
@@ -292,7 +292,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), output[output_channel+idx]);
+				output[output_channel+idx] = to_posit(q);
 			}
 				
 			weight_out_channel += weight_out_channel_stride;
@@ -313,7 +313,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 									StdTensor<posit<nbits, es>> const& delta,
 									StdTensor<posit<nbits, es>>& dweight,
@@ -393,7 +393,7 @@ void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 				//std::cout << "out channel: " << i << "\t in channel: " << j << "\t idx: " << idx << "\t n: " << n << std::endl;
 
 				// Convert result from Quire to posit
-				convert(q.to_value(), dweight[n++]);
+				dweight[n++] = to_posit(q);
 				//getchar();
 
 				if(n == n_end)
@@ -410,7 +410,7 @@ void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d_gradient(
 												StdTensor<posit<nbits, es>> const& input,
 												StdTensor<posit<nbits, es>> const& delta,
@@ -480,7 +480,7 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d_gradient(
 												StdTensor<posit<nbits, es>> const& input,
 												StdTensor<posit<nbits, es>> const& delta,
@@ -553,7 +553,7 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), dweight[n++]);
+				dweight[n++] = to_posit(q);
 			}
 				
 			input_channel += input_channel_stride;

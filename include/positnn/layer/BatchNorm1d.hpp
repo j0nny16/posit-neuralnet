@@ -2,7 +2,7 @@
 #define BATCHNORM1D_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "Layer.hpp"
@@ -12,7 +12,7 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename Posit>
 class BatchNorm1d : public Layer<Posit> {
@@ -96,7 +96,7 @@ public:
 			q = Quire_mul(delta[i], Posit(batch_size));
 			q -= Quire_mul(x_norm[i], temp1[j]);
 			q -= temp2[j];
-			convert(q.to_value(), delta_1[i]);
+			delta_1[i] = to_posit(q);
 		}
 
 		delta_1 /= (stddev*batch_size);
@@ -150,8 +150,8 @@ public:
 				sum += x[j];
 				sq_sum += Quire_mul(x[j], x[j]);
 			}
-			convert(sum.to_value(), mean[i]);
-			convert(sq_sum.to_value(), variance[i]);
+			mean[i] = to_posit(sum);
+			variance[i] = to_posit(sq_sum);
 
 			mean[i] /= batch_size;
 
@@ -168,7 +168,7 @@ public:
 			for(size_t j=i; j<size; j+=num_features){
 				sum += x[j];
 			}
-			convert(sum.to_value(), mean[i]);
+			mean[i] = to_posit(sum);
 
 			mean[i] /= batch_size;
 		}
@@ -180,7 +180,7 @@ public:
 				Posit delta = x[j] - mean[i];
 				sum += Quire_mul(delta, delta);
 			}
-			convert(sum.to_value(), variance[i]);
+			variance[i] = to_posit(sum);
 
 			variance[i] /= batch_size;
 		}

@@ -11,7 +11,7 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -20,9 +20,9 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void do_avgpool2d(	StdTensor<posit<nbits, es>> const& input,
 					posit<nbits, es>& output,
 					Window const& w, size_t kernel_size,
@@ -53,7 +53,7 @@ void do_avgpool2d(	StdTensor<posit<nbits, es>> const& input,
 			q += input[input_i]; 
 		}
 
-		convert(q.to_value(), output);
+		output = to_posit(q);
 	}
 
 
@@ -64,7 +64,7 @@ void do_avgpool2d(	StdTensor<posit<nbits, es>> const& input,
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void averagepool2d_thread(	StdTensor<posit<nbits, es>> const& input,
 							StdTensor<posit<nbits, es>>& output,
 							Window const* w, const size_t kernel_total_size,
@@ -108,7 +108,7 @@ void averagepool2d_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> averagepool2d(	StdTensor<posit<nbits, es>> const& input,
 											size_t const kernel_size,
 											size_t const stride,
@@ -196,7 +196,7 @@ StdTensor<posit<nbits, es>> averagepool2d(	StdTensor<posit<nbits, es>> const& in
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> averagepool2d(	StdTensor<posit<nbits, es>> const& input,
 											size_t const kernel_size,
 											size_t const stride,
@@ -266,7 +266,7 @@ StdTensor<posit<nbits, es>> averagepool2d(	StdTensor<posit<nbits, es>> const& in
 
 #endif /* USING_LL_THREADS */
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> averagepool2d_backward(	StdTensor<posit<nbits, es>> const& delta,
 													std::vector<size_t> const& input_shape,
 													size_t const kernel_size,

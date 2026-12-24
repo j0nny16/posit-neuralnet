@@ -9,7 +9,7 @@
 #include "../tensor/StdTensor.hpp"
 #include "../tensor/matrix.hpp"      // fused()
 
-using namespace sw::unum;
+using namespace sw::universal;
 
 // AdamOptions holds the configured hyperparameters as double, i.e. as the caller
 // wrote them, so that what reaches the optimizer is the requested value and not
@@ -190,7 +190,7 @@ private:
         fused(v, g2, _beta_2, _one_minus_beta2);    // v = v*b2 + g2*(1-b2)
 
         // The weight update needs sqrt and division, so it stays element-wise
-        using sw::unum::sqrt;
+        using sw::universal::sqrt;
         for (size_t j = 0, n = w.size(); j < n; ++j) {
             T m_hat = m[j] * _bias_corr1;
             T v_hat = v[j] * _bias_corr2;

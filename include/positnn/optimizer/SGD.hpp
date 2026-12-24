@@ -8,7 +8,7 @@
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename T>
 struct SGDOptions {

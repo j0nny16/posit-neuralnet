@@ -2,14 +2,14 @@
 #define STATS_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "StdTensor.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // Mean of tensor
 template <typename T> 
@@ -24,7 +24,7 @@ T calculate_mean(StdTensor<T> const& x) {
 		sum += x[i];
 	}
 
-	convert(sum.to_value(), mean);
+	mean = to_posit(sum);
 	mean /= size;
 
 	return mean;
@@ -47,7 +47,7 @@ T calculate_var(StdTensor<T> const& x, size_t ddof=0) {
 		sum += Quire_mul(delta, delta);
 	}
 
-	convert(sum.to_value(), var);
+	var = to_posit(sum);
 	var /= (size-ddof);
 
 	return var;

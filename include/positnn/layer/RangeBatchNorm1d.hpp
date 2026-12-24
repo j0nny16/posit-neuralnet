@@ -2,7 +2,7 @@
 #define RANGEBATCHNORM1D_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "Layer.hpp"
@@ -12,12 +12,12 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename Posit>
 class RangeBatchNorm1d : public Layer<Posit> {
 public:
-	RangeBatchNorm1d(	size_t _num_features, Posit _eps=minpos<Posit::nbits, Posit::es>(),
+	RangeBatchNorm1d(	size_t _num_features, Posit _eps=Posit(SpecificValue::minpos),
 						Posit _momentum=0.1, bool _affine=true, bool _track_running_stats=true	) :
 		num_features(_num_features),
 		eps(_eps), momentum(_momentum),
@@ -111,7 +111,7 @@ public:
 			else if (max_min_idx[i] == -1) {
 				q += Quire_mul(temp2[j], 1/Posit(min_size[j]));
 			}
-			convert(q.to_value(), delta_1[i]);
+			delta_1[i] = to_posit(q);
 		}
 
 		delta_1 /= scale;
@@ -154,7 +154,7 @@ public:
 			for(size_t j=i; j<size; j+=num_features){
 				sum += x[j];
 			}
-			convert(sum.to_value(), mean[i]);
+			mean[i] = to_posit(sum);
 
 			mean[i] /= batch_size;
 		}

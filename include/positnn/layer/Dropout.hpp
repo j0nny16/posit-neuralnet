@@ -3,14 +3,14 @@
 
 // General headers
 #include <random>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "Layer.hpp"
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename OptimizerT>
 class Dropout : public Layer<OptimizerT> {

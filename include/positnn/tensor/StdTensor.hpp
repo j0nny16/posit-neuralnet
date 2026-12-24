@@ -5,6 +5,7 @@
 #define STDTENSOR_HPP
 
 // General headers
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <numeric>

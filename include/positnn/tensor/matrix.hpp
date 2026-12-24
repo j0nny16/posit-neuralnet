@@ -11,7 +11,7 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -19,7 +19,7 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // Matrix transpose
 template <typename T>
@@ -46,7 +46,7 @@ StdTensor<T> transpose(const StdTensor<T>& a, const size_t block=4){
 }
 
 // Function that implements fused product (by constant) and add
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void fused(	StdTensor<posit<nbits, es>>& a,
 			const StdTensor<posit<nbits, es>>& b,
 			const posit<nbits, es> alpha,
@@ -68,13 +68,13 @@ void fused(	StdTensor<posit<nbits, es>>& a,
 		else
 			q += Quire_mul(b[i], beta);
 
-		convert(q.to_value(), a[i]);
+		a[i] = to_posit(q);
 	}
 }
 
 // Function that implements fused product (by constant) and add
 // c = a * alpha + b
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void fused(	const StdTensor<posit<nbits, es>>& a,
 			const StdTensor<posit<nbits, es>>& b,
 			StdTensor<posit<nbits, es>>& c,
@@ -86,18 +86,15 @@ void fused(	const StdTensor<posit<nbits, es>>& a,
 		c = a + b;
 	}
 	else {
-		value<1 + 2 * (nbits - es)> result;
-		for(size_t i=0, size=a.size(); i<size; i++) {
-			result = fma(a[i], alpha, b[i]);
-			convert(result, c[i]);
-		}
+		for(size_t i=0, size=a.size(); i<size; i++)
+			c[i] = fma(a[i], alpha, b[i]);
 	}
 }
 
 #ifdef USING_LL_THREADS
 
 // Function to be executed by each thread to sum along axis
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void dot_thread (	const StdTensor<posit<nbits, es>>& a,
 					const StdTensor<posit<nbits, es>>& b,
 					StdTensor<posit<nbits, es>>& c,
@@ -125,7 +122,7 @@ void dot_thread (	const StdTensor<posit<nbits, es>>& a,
 				q += Quire_mul(a[k], b[k]);
 			}
 
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 
@@ -133,7 +130,7 @@ void dot_thread (	const StdTensor<posit<nbits, es>>& a,
 }
 
 // Matrix sum along axis using threads
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 								const StdTensor<posit<nbits, es>>& b,
 								const size_t axis=0){
@@ -212,7 +209,7 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 #else
 
 // Matrix sum along axis
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 								const StdTensor<posit<nbits, es>>& b,
 								const size_t axis=0){
@@ -237,7 +234,7 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 			for(k=i+j, l=0, q=0; l<axis_size; k+=stride, l++){	// loop elements to sum
 				q += Quire_mul(a[k], b[k]);
 			}
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 
@@ -249,7 +246,7 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 #ifdef USING_LL_THREADS
 
 // Function to be executed by each thread to multiply rows
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void matmul_row_thread (const StdTensor<posit<nbits, es>>& a,
 						const StdTensor<posit<nbits, es>>& b,
 						StdTensor<posit<nbits, es>>& c,
@@ -279,7 +276,7 @@ void matmul_row_thread (const StdTensor<posit<nbits, es>>& a,
 				q += Quire_mul(a[i+k], b[j+k]);
 			}
 
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 
@@ -287,7 +284,7 @@ void matmul_row_thread (const StdTensor<posit<nbits, es>>& a,
 }
 
 // Matrix multiplication of rows using threads. Equivalent to A * B^T
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
 	const size_t rows = a.shape()[0];
@@ -347,7 +344,7 @@ StdTensor<posit<nbits, es>> matmul_row (const StdTensor<posit<nbits, es>>& a, co
 #else
 
 // Matrix multiplication of rows. Equivalent to A * B^T
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
 	StdTensor<posit<nbits, es>> c({a.shape()[0], b.shape()[0]});
@@ -366,7 +363,7 @@ StdTensor<posit<nbits, es>> matmul_row(const StdTensor<posit<nbits, es>>& a, con
 				// TODO: try changing indices to relative instead of absolute
 				q += Quire_mul(a[i+k], b[j+k]);
 			}
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 
@@ -378,7 +375,7 @@ StdTensor<posit<nbits, es>> matmul_row(const StdTensor<posit<nbits, es>>& a, con
 #ifdef USING_LL_THREADS
 
 // Function to be executed by each thread to multiply rows
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void matmul_row_add_thread (const StdTensor<posit<nbits, es>>& a,
 							const StdTensor<posit<nbits, es>>& b,
 							const StdTensor<posit<nbits, es>>& c,
@@ -414,7 +411,7 @@ void matmul_row_add_thread (const StdTensor<posit<nbits, es>>& a,
 
 			//std::cerr << "c_index=" << l << "/" << c.size() << " d_index=" << n << "/" << c.size() << std::endl;
 			q += c[l++];
-			convert(q.to_value(), d[n++]);
+			d[n++] = to_posit(q);
 		}
 	}
 
@@ -422,7 +419,7 @@ void matmul_row_add_thread (const StdTensor<posit<nbits, es>>& a,
 }
 
 // Matrix multiplication of rows and addition. Equivalent to D = A * B^T + C
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
 	const size_t rows = a.shape()[0];
@@ -493,7 +490,7 @@ StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a,
 #else
 
 // Matrix multiplication of rows and addition. Equivalent to D = A * B^T + C
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c){
 	// TODO: THROW ERROR IF MATRIX DIMENSIONS ARE INVALID
 	StdTensor<posit<nbits, es>> d({a.shape()[0], b.shape()[0]});
@@ -514,7 +511,7 @@ StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a,
 				q += Quire_mul(a[i+k], b[j+k]);
 			}
 			q += c[n%c_size];
-			convert(q.to_value(), d[n++]);
+			d[n++] = to_posit(q);
 		}
 	}
 
@@ -525,14 +522,14 @@ StdTensor<posit<nbits, es>> matmul_row_add(const StdTensor<posit<nbits, es>>& a,
 
 // Inline functions
 // Matrix multiplication
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b) {
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row<nbits, es>(a, bT);
 }
 
 // Matrix multiplication of columns. Equivalent to A^T * B
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_col (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b) {
 	StdTensor<posit<nbits, es>> aT = transpose(a);
 	StdTensor<posit<nbits, es>> bT = transpose(b);
@@ -540,14 +537,14 @@ inline StdTensor<posit<nbits, es>> matmul_col (const StdTensor<posit<nbits, es>>
 }
 
 // Matrix multiplication and addition. Equivalent to D = A * B + C
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_add (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c) {
 	StdTensor<posit<nbits, es>> bT = transpose(b);
 	return matmul_row_add<nbits, es>(a, bT, c);
 }
 
 // Matrix multiplication of columns and addition. Equivalent to D = A^T * B + C
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 inline StdTensor<posit<nbits, es>> matmul_col_add (const StdTensor<posit<nbits, es>>& a, const StdTensor<posit<nbits, es>>& b, const StdTensor<posit<nbits, es>>& c) {
 	StdTensor<posit<nbits, es>> aT = transpose(a);
 	StdTensor<posit<nbits, es>> bT = transpose(b);
@@ -633,7 +630,7 @@ StdTensor<T> matmul_row(const StdTensor<T>& a, const StdTensor<T>& b, const size
 	}
 
 	for(size_t i=0; i<size; i++)
-		convert(q[i].to_value(), c[i]);
+		c[i] = to_posit(q[i]);
 
 	return c;
 }
@@ -662,7 +659,7 @@ StdTensor<T> matmul(const StdTensor<T>& a, const StdTensor<T>& b){
 			for(q=0, ix=i, iy=j; ix<i+a_stride; ix++, iy+=b_stride){
 				q += Quire_mul(a[ix], b[iy]);
 			}
-			convert(q.to_value(), c[k++]);
+			c[k++] = to_posit(q);
 		}
 	}
 
@@ -704,7 +701,7 @@ StdTensor<T> matmul (const StdTensor<T>& a, const StdTensor<T>& b, const size_t 
 	}
 
 	for(size_t i=0; i<nelem; i++)
-		convert(q[i].to_value(), c[i]);
+		c[i] = to_posit(q[i]);
 
 	return c;
 }
@@ -743,7 +740,7 @@ StdTensor<T> matmul_col(const StdTensor<T>& a, const StdTensor<T>& b){
 				q += Quire_mul(a[i+k*a_stride], b[j+k*b_stride]);
 				// TODO: PROBLEM OF SLOW IS HERE ^
 			}
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 

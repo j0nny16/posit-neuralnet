@@ -3,6 +3,7 @@
 
 // General headers
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 // Custom headers

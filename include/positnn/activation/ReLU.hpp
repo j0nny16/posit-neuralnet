@@ -2,13 +2,13 @@
 #define RELU_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 class ReLU {
 public:	

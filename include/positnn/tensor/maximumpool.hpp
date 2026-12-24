@@ -11,7 +11,10 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <algorithm>
+#include <universal/number/posit/posit.hpp>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Custom headers
@@ -20,9 +23,9 @@
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void do_maxpool2d(	StdTensor<posit<nbits, es>> const& input,
 					posit<nbits, es>& output,
 					Window const& w, size_t* max_idx,
@@ -66,7 +69,7 @@ void do_maxpool2d(	StdTensor<posit<nbits, es>> const& input,
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void maximumpool2d_thread(	StdTensor<posit<nbits, es>> const& input,
 							StdTensor<posit<nbits, es>>& output,
 							Window const* w, std::vector<size_t>* max_idx,
@@ -114,7 +117,7 @@ void maximumpool2d_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& input,
 											size_t const kernel_size,
 											size_t const stride,
@@ -205,7 +208,7 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& input,
 											size_t const kernel_size,
 											size_t const stride,
@@ -281,7 +284,7 @@ StdTensor<posit<nbits, es>> maximumpool2d(	StdTensor<posit<nbits, es>> const& in
 
 #endif /* USING_LL_THREADS */
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void do_maxpool2d_backward(	StdTensor<posit<nbits, es>> const& deltaN,
 							StdTensor<posit<nbits, es>>& deltaN_1, 
 							size_t const deltaN_channel,
@@ -329,7 +332,7 @@ void do_maxpool2d_backward(	StdTensor<posit<nbits, es>> const& deltaN,
 					q += deltaN[idx]; 
 				}
 
-				convert(q.to_value(), deltaN_1[element.first]);
+				deltaN_1[element.first] = to_posit(q);
 				break;
 
 		}
@@ -340,7 +343,7 @@ void do_maxpool2d_backward(	StdTensor<posit<nbits, es>> const& deltaN,
 					
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void maximumpool2d_backward_thread1(	StdTensor<posit<nbits, es>> const& deltaN,
 										StdTensor<posit<nbits, es>>& deltaN_1,
 										std::vector<size_t> const& max_idx,
@@ -353,7 +356,7 @@ void maximumpool2d_backward_thread1(	StdTensor<posit<nbits, es>> const& deltaN,
 	return;
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void maximumpool2d_backward_thread2(	StdTensor<posit<nbits, es>> const& deltaN,
 										StdTensor<posit<nbits, es>>& deltaN_1,
 										std::vector<size_t> const& max_idx,
@@ -380,7 +383,7 @@ void maximumpool2d_backward_thread2(	StdTensor<posit<nbits, es>> const& deltaN,
 	return;
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> maximumpool2d_backward(	StdTensor<posit<nbits, es>> const& deltaN,
 													std::vector<size_t> const& input_shape,
 													size_t const kernel_size, size_t const stride,
@@ -437,7 +440,7 @@ StdTensor<posit<nbits, es>> maximumpool2d_backward(	StdTensor<posit<nbits, es>> 
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> maximumpool2d_backward(	StdTensor<posit<nbits, es>> const& deltaN,
 													std::vector<size_t> const& input_shape,
 													size_t const kernel_size, size_t const stride,

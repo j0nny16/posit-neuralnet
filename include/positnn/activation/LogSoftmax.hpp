@@ -2,14 +2,14 @@
 #define LOGSOFTMAX_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename Posit>
 class LogSoftmax {
@@ -40,7 +40,7 @@ public:
 				q += exp_x_max[j+k];
 			}
 
-			convert(q.to_value(), sum_exp[i]);
+			sum_exp[i] = to_posit(q);
 
 			delta = max + log(sum_exp[i]);
 

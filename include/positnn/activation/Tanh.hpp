@@ -2,14 +2,14 @@
 #define TANH_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
 #include "../utils/utils.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename ForwardT, typename BackwardT=ForwardT>
 class Tanh {
@@ -68,8 +68,7 @@ public:
 		BackwardT pOne(1);
 
 		for(size_t i=0, size=dx.size(); i<size; i++) {
-			convert( fma(output[i], -output[i], pOne) ,
-					 dx[i] );
+			dx[i] = fma(output[i], -output[i], pOne);
 		}
 		
 		return dx;

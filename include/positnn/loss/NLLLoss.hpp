@@ -2,10 +2,11 @@
 #define NLLLOSS_HPP
 
 // Custom headers
+#include "Loss.hpp"
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename T, typename targetT, typename lossT=float>
 class nll_loss : public Loss<T, lossT>{

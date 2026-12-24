@@ -3,7 +3,7 @@
 
 // General headers
 #include <cmath>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -13,7 +13,7 @@
 #include "../tensor/stats.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 enum class AdaptiveScaleMode {Default, Normalize, Half};
 
