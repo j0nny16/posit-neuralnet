@@ -4,6 +4,7 @@
 #ifndef CIFAR100DATA_HPP
 #define CIFAR100DATA_HPP
 
+#include <fstream>
 #include <torch/torch.h>
 
 /**
