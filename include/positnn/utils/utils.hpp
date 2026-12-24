@@ -139,13 +139,17 @@ inline posit<nbits, es> sigmoid_approx(posit<nbits, es> p) {
 	return p;
 }
 
+// exp(p) = 1/sigmoid(-p) - 1, for es = 0. Only good between -2 and 2
 template <unsigned nbits, unsigned es>
 inline posit<nbits, es> exp_approx(posit<nbits, es> p) {
-// Only good between -2 and 2
-	p = -p;
-	sigmoid_approx(p);
-	p = 1/p - 1;
-	return p;
+	if(p.isnar())
+		return p;
+
+	// The approximated sigmoid reaches 0 for large negative numbers: exp() is too large then, not NaR
+	posit<nbits, es> const s = sigmoid_approx(-p);
+	if(s.iszero())
+		return posit<nbits, es>(SpecificValue::maxpos);
+	return 1/s - 1;
 }
 
 template <unsigned nbits, unsigned es>

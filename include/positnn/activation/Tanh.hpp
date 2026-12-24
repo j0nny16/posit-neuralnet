@@ -25,19 +25,15 @@ public:
 			}
 			else {
 				// Case split instead of (e^x - e^-x)/(e^x + e^-x): for large |x| one
-				// of the two calls evaluates exp() at a large positive argument, the
-				// double fallback returns inf, and inf -> posit is NaR. This is the
-				// same overflow that made Sigmoid produce NaR.
+				// of the two calls evaluates exp() at a large positive argument. That
+				// was NaR with the library of 2020, as in Sigmoid.hpp, and is maxpos
+				// today, so that the plain form would still be maxpos/maxpos.
 				//
 				//   x >= 0:  tanh(x) = (1 - e^-2x) / (1 + e^-2x)
 				//   x <  0:  tanh(x) = (e^2x - 1) / (e^2x + 1)
 				//
 				// The argument of exp() is now always <= 0, so it can only underflow
 				// and the result saturates at +-1 as it should.
-				//
-				// As in Sigmoid.hpp, this is a workaround. The real fix belongs in
-				// universal's exp(), which should saturate at maxpos instead of
-				// producing NaR when its double fallback overflows.
 				ForwardT const two(2);
 				if(x[i].isneg()) {
 					ForwardT const e = exp(two*x[i]);
