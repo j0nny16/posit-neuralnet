@@ -40,16 +40,17 @@
 // General headers
 #include <cmath>
 #include <stdexcept>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "Layer.hpp"
+#include "../tensor/channels.hpp"
 #include "../tensor/MixedTensor.hpp"
 #include "../tensor/StdTensor.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename OptimizerT, typename ForwardT=OptimizerT, typename BackwardT=ForwardT, typename GradientT=BackwardT>
 class BatchNorm2d : public Layer<OptimizerT> {
@@ -122,13 +123,17 @@ public:
 		if(affine) {
 			StdTensor<ForwardT>& g = gamma.get_forward();
 			StdTensor<ForwardT>& b = beta.get_forward();
-			value<1 + 2 * (ForwardT::nbits - ForwardT::es)> result;
 
-			for(size_t i=0, size=y.size(); i<size; i++) {
-				size_t const c = channel_of(i);
-				// gamma*x_norm + beta as a fused multiply-add: one rounding instead of two
-				result = fma(y[i], g[c], b[c]);
-				convert(result, y[i]);
+			// gamma*x_norm + beta as a fused multiply-add: one rounding instead of two
+			if(use_vectors<ForwardT>()) {
+				if constexpr(has_vectors<ForwardT>)
+					vectorized::scale_shift(channels(), g.data(), b.data(), y.data());
+			}
+			else {
+				for(size_t i=0, size=y.size(); i<size; i++) {
+					size_t const c = channel_of(i);
+					y[i] = fma(y[i], g[c], b[c]);
+				}
 			}
 		}
 
@@ -162,6 +167,21 @@ public:
 		}
 
 		BackwardT const pM(M);
+
+		if constexpr(has_vectors<BackwardT>) {
+			if(use_vectors<BackwardT>()) {
+				// The same sum with the signs in its factors
+				StdTensor<BackwardT> minus_sum(num_features), minus_sum_xnorm(num_features);
+				for(size_t c=0; c<num_features; c++) {
+					minus_sum[c] = -sum_delta[c];
+					minus_sum_xnorm[c] = -sum_delta_xnorm[c];
+				}
+				vectorized::combine(	channels(), delta.data(), pM, x_norm.data(), minus_sum_xnorm.data(),
+										minus_sum.data(), factor.data(), dx.data()	);
+				return dx;
+			}
+		}
+
 		Quire<BackwardT::nbits, BackwardT::es> q;
 
 		for(size_t i=0, size=delta.size(); i<size; i++) {
@@ -171,7 +191,7 @@ public:
 			q = Quire_mul(delta[i], pM);
 			q -= sum_delta[c];
 			q -= Quire_mul(x_norm[i], sum_delta_xnorm[c]);
-			convert(q.to_value(), dx[i]);
+			dx[i] = to_posit(q);
 
 			dx[i] *= factor[c];
 		}
@@ -227,12 +247,32 @@ private:
 		return (i / spatial) % num_features;
 	}
 
+	// Whether the posit library has vector code for a type, and whether this processor can run it
+	template <typename T>
+	static constexpr bool has_vectors = vectorized::has_products<T::nbits, T::es>;
+
+	template <typename T>
+	static bool use_vectors() {
+		return has_vectors<T> && vectorized::available();
+	}
+
+	vectorized::Channels channels() const {
+		return {batch, num_features, spatial};
+	}
+
 	void calculate_mean_variance(StdTensor<ForwardT> const& x,
 								 StdTensor<ForwardT>& mean_out,
 								 StdTensor<ForwardT>& variance_out,
 								 size_t const M) {
-		constexpr size_t nbits = ForwardT::nbits;
-		constexpr size_t es    = ForwardT::es;
+		constexpr unsigned nbits = ForwardT::nbits;
+		constexpr unsigned es    = ForwardT::es;
+
+		if constexpr(has_vectors<ForwardT>) {
+			if(use_vectors<ForwardT>()) {
+				vectorized::mean_variance(channels(), x.data(), mean_out.data(), variance_out.data());
+				return;
+			}
+		}
 
 		ForwardT const pM(M);
 		Quire<nbits, es> q;
@@ -245,7 +285,7 @@ private:
 				for(size_t k=0; k<spatial; k++)
 					q += x[base+k];
 			}
-			convert(q.to_value(), mean_out[c]);
+			mean_out[c] = to_posit(q);
 			mean_out[c] /= pM;
 
 			// Variance (biased). A second pass rather than E[x^2]-E[x]^2, because
@@ -258,13 +298,20 @@ private:
 					q += Quire_mul(d, d);
 				}
 			}
-			convert(q.to_value(), variance_out[c]);
+			variance_out[c] = to_posit(q);
 			variance_out[c] /= pM;
 		}
 	}
 
 	void normalize(StdTensor<ForwardT> const& x, StdTensor<ForwardT>& y,
 				   StdTensor<ForwardT> const& mean_in, StdTensor<ForwardT> const& stddev_in) {
+		if constexpr(has_vectors<ForwardT>) {
+			if(use_vectors<ForwardT>()) {
+				vectorized::normalize(channels(), x.data(), mean_in.data(), stddev_in.data(), y.data());
+				return;
+			}
+		}
+
 		for(size_t i=0, size=x.size(); i<size; i++) {
 			size_t const c = channel_of(i);
 			y[i] = (x[i] - mean_in[c]) / stddev_in[c];
@@ -282,21 +329,24 @@ private:
 		// from PyTorch.
 		ForwardT const bessel = (M > 1) ? ForwardT(double(M) / double(M-1)) : ForwardT(1);
 
-		value<1 + 2 * (ForwardT::nbits - ForwardT::es)> result;
 		for(size_t c=0; c<num_features; c++) {
-			result = fma(running_mean[c], one_minus_mom, ForwardT(mean_in[c]*mom));
-			convert(result, running_mean[c]);
-
-			result = fma(running_variance[c], one_minus_mom, ForwardT(variance_in[c]*bessel*mom));
-			convert(result, running_variance[c]);
+			running_mean[c] = fma(running_mean[c], one_minus_mom, ForwardT(mean_in[c]*mom));
+			running_variance[c] = fma(running_variance[c], one_minus_mom, ForwardT(variance_in[c]*bessel*mom));
 		}
 	}
 
 	void channel_sums(StdTensor<BackwardT> const& delta,
 					  StdTensor<BackwardT>& sum_delta,
 					  StdTensor<BackwardT>& sum_delta_xnorm) {
-		constexpr size_t nbits = BackwardT::nbits;
-		constexpr size_t es    = BackwardT::es;
+		constexpr unsigned nbits = BackwardT::nbits;
+		constexpr unsigned es    = BackwardT::es;
+
+		if constexpr(has_vectors<BackwardT>) {
+			if(use_vectors<BackwardT>()) {
+				vectorized::channel_sums(channels(), delta.data(), x_norm.data(), sum_delta.data(), sum_delta_xnorm.data());
+				return;
+			}
+		}
 
 		Quire<nbits, es> q_sum, q_dot;
 
@@ -310,8 +360,8 @@ private:
 					q_dot += Quire_mul(delta[base+k], x_norm[base+k]);
 				}
 			}
-			convert(q_sum.to_value(), sum_delta[c]);
-			convert(q_dot.to_value(), sum_delta_xnorm[c]);
+			sum_delta[c] = to_posit(q_sum);
+			sum_delta_xnorm[c] = to_posit(q_dot);
 		}
 	}
 

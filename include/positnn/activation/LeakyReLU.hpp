@@ -20,14 +20,15 @@
 // ============================================================================
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../utils/arrays.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 class LeakyReLU {
 public:
@@ -38,30 +39,15 @@ public:
 	template <typename T>
 	StdTensor<T> forward(StdTensor<T> x) {
 		negative.resize(x.size());
-		T const slope(negative_slope);
-
-		for(size_t i=0, size=x.size(); i<size; i++) {
-			if(x[i].isneg() || x[i].iszero()) {
-				x[i] *= slope;
-				negative[i] = true;
-			}
-			else {
-				negative[i] = false;
-			}
-		}
+		arrays::note_negative(x.size(), x.data(), negative.data());
+		arrays::multiply_where(x.size(), x.data(), T(negative_slope), negative.data());
 
 		return x;
 	}
 
 	template <typename T>
 	StdTensor<T> backward(StdTensor<T> delta) {
-		T const slope(negative_slope);
-
-		for(size_t i=0, size=delta.size(); i<size; i++) {
-			if(negative[i]) {
-				delta[i] *= slope;
-			}
-		}
+		arrays::multiply_where(delta.size(), delta.data(), T(negative_slope), negative.data());
 
 		return delta;
 	}
@@ -70,7 +56,7 @@ public:
 
 private:
 	float negative_slope;
-	std::vector<bool> negative;
+	std::vector<unsigned char> negative;
 };
 
 #endif /* LEAKYRELU_HPP */

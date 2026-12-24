@@ -145,6 +145,22 @@ void binary_value(size_t const n, T const* a, T const b, T* c) {
 		c[i] = Operation::scalar(a[i], b);
 }
 
+// b[i] = sqrt(a[i])
+template <typename T>
+void square_root(size_t const n, T const* a, T* b) {
+#if POSITNN_VECTORIZED
+	if constexpr(is_posit_type<T>::value) {
+		parallel_blocks(n, block, 64, [&](size_t const begin, size_t const end){
+			sw::universal::posit_batch::sqrt(end-begin, a+begin, b+begin);
+		});
+		return;
+	}
+#endif /* POSITNN_VECTORIZED */
+	using std::sqrt;
+	for(size_t i=0; i<n; i++)
+		b[i] = sqrt(a[i]);
+}
+
 // a[i] = a[i] op b[i % size]
 template <typename Operation, typename T>
 void update(size_t const n, T* a, size_t const size, T const* b) {
@@ -228,6 +244,48 @@ void rectify(size_t const n, T* x, unsigned char* zero) {
 				x[i].setzero();
 		}
 	}
+}
+
+// Notes which x[i] are not positive: NaR is among them, as for isneg()
+template <typename T>
+void note_negative(size_t const n, T const* x, unsigned char* negative) {
+	if constexpr(is_native<T>) {
+		parallel_blocks(n, 4*block, 64, [&](size_t const begin, size_t const end){
+			for(size_t i=begin; i<end; i++)
+				negative[i] = (encoding(x[i])<=0);
+		});
+	}
+	else {
+		for(size_t i=0; i<n; i++)
+			negative[i] = (x[i].isneg() || x[i].iszero());
+	}
+}
+
+// x[i] = x[i]*factor where chosen[i] is true
+template <typename T>
+void multiply_where(size_t const n, T* x, T const factor, unsigned char const* chosen) {
+#if POSITNN_VECTORIZED
+	if constexpr(is_native<T>) {
+		parallel_blocks(n, block, 64, [&](size_t const begin, size_t const end){
+			size_t constexpr part = 1024;
+			T products[part];
+			for(size_t from=begin; from<end; from+=part) {
+				size_t const count = std::min(part, end-from);
+				T* const here = x+from;
+				unsigned char const* const which = chosen+from;
+				sw::universal::posit_batch::mul(count, here, factor, products);
+				for(size_t i=0; i<count; i++) {
+					Encoding<T> const e = (which[i]) ? encoding(products[i]) : encoding(here[i]);
+					std::memcpy(static_cast<void*>(here+i), &e, sizeof(e));
+				}
+			}
+		});
+		return;
+	}
+#endif /* POSITNN_VECTORIZED */
+	for(size_t i=0; i<n; i++)
+		if(chosen[i])
+			x[i] *= factor;
 }
 
 // Sets every x[i] to zero where zero[i] is true

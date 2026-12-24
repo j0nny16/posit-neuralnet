@@ -32,14 +32,14 @@
 // General headers
 #include <cmath>
 #include <stdexcept>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "Loss.hpp"
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // ---------------------------------------------------------------------------
 //  nn.BCELoss -- input are probabilities p in [0,1]
@@ -130,8 +130,7 @@ public:
 			ForwardT const x = output[i];
 
 			// sigmoid(x) as a case split, so the argument of exp() is always <= 0
-			// and can only underflow, never overflow. Otherwise the double fallback
-			// of exp() returns inf, and inf -> posit is NaR (see Sigmoid.hpp).
+			// and can only underflow, never overflow (see Sigmoid.hpp).
 			ForwardT s;
 			if(x.isneg()) {
 				ForwardT const ex = exp(x);

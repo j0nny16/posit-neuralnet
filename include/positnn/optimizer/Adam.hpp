@@ -233,13 +233,22 @@ private:
         StdTensor<T> g2 = g * g;
         fused(v, g2, _beta_2, _one_minus_beta2);    // v = v*b2 + g2*(1-b2)
 
-        // The weight update needs sqrt and division, so it stays element-wise
-        using sw::universal::sqrt;
-        for (size_t j = 0, n = w.size(); j < n; ++j) {
-            T m_hat = m[j] * _bias_corr1;
-            T v_hat = v[j] * _bias_corr2;
-            w[j] = w[j] - (_learning_rate * m_hat) / (sqrt(v_hat) + _eps);
-        }
+        // The weight update needs sqrt and division, so it stays element-wise: each of the seven
+        // operations is rounded, and runs over parts of the arrays that stay in the cache
+        parallel_blocks(w.size(), arrays::block / 4, 64, [&](size_t const begin, size_t const end) {
+            size_t constexpr part = 1024;
+            T step[part], scale[part];
+            for (size_t j = begin; j < end; j += part) {
+                size_t const n = std::min(part, end - j);
+                arrays::binary_value<arrays::Multiply>(n, m.data() + j, _bias_corr1, step);     // m_hat
+                arrays::binary_value<arrays::Multiply>(n, step, _learning_rate, step);
+                arrays::binary_value<arrays::Multiply>(n, v.data() + j, _bias_corr2, scale);    // v_hat
+                arrays::square_root(n, scale, scale);
+                arrays::binary_value<arrays::Add>(n, scale, _eps, scale);
+                arrays::binary<arrays::Divide>(n, step, scale, step);
+                arrays::binary<arrays::Subtract>(n, w.data() + j, step, w.data() + j);
+            }
+        });
 
         p.update();
     }
