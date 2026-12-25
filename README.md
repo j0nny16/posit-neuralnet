@@ -74,6 +74,8 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
   - vector code for posits of 8, 16 and 32 bits on processors with AVX2, and scalar code for other processors and other posits of up to 32 bits. The program chooses when it runs
   - the CMakeLists.txt of the examples build for the processor at hand (`-DNATIVE=OFF` for a program that other computers can run) with one thread for every core (`-DLL_THREADS=4` for another number)
   - `POSITNN_VECTORIZED=0` turns the fast code off
+  - `set_parallel_threads(n)` changes the number of threads while a program runs, up to `LL_THREADS`
+  - `vectorized::accelerator<nbits, es>` hands the products and convolutions of a type to other code, for example for a graphics card
 
 ## Usage
 - Copy the CMakeLists.txt inside examples and adapt to your setup, namely, the directories of universal and PositNN

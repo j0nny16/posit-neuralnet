@@ -1064,6 +1064,9 @@ bool use_vectors() {
 
 #endif /* POSIT_BATCH_AVX2 */
 
+// The functions on the processor
+namespace processor {
+
 // c[i*columns + j] = addend[j] + sum of a[i*a_row + k*a_column]*b[j*b_row + k*b_column] over k<terms
 template <unsigned nbits, unsigned es>
 void matmul(size_t const rows, size_t const columns, size_t const terms,
@@ -1093,6 +1096,64 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 }
 
 #undef POSITNN_CHOOSE
+
+} // namespace processor
+
+// Another way to compute them, for example on a graphics card. A program may set one for each posit type; it has to
+// return the same bits, and may call the functions of the processor when they are faster
+template <unsigned nbits, unsigned es>
+struct Accelerator {
+	using P = posit<nbits, es>;
+	virtual ~Accelerator() = default;
+	virtual void matmul(size_t rows, size_t columns, size_t terms, P const* a, size_t a_row, size_t a_column,
+						P const* b, size_t b_row, size_t b_column, P const* addend, P* c) = 0;
+	virtual void convolution(Convolution const& C, P const* input, P const* weight, P const* bias, P* output) = 0;
+	virtual void transposed_convolution(Convolution const& C, P const* input, P const* weight, P const* bias, P* output) = 0;
+	virtual void convolution_gradient(Convolution const& C, P const* input, P const* delta, P* dweight) = 0;
+};
+
+template <unsigned nbits, unsigned es>
+inline Accelerator<nbits, es>* accelerator = nullptr;
+
+// c[i*columns + j] = addend[j] + sum of a[i*a_row + k*a_column]*b[j*b_row + k*b_column] over k<terms
+template <unsigned nbits, unsigned es>
+void matmul(size_t const rows, size_t const columns, size_t const terms,
+			posit<nbits, es> const* a, size_t const a_row, size_t const a_column,
+			posit<nbits, es> const* b, size_t const b_row, size_t const b_column,
+			posit<nbits, es> const* addend, posit<nbits, es>* c	) {
+	if(accelerator<nbits, es> != nullptr)
+		accelerator<nbits, es>->matmul(rows, columns, terms, a, a_row, a_column, b, b_row, b_column, addend, c);
+	else
+		processor::matmul<nbits, es>(rows, columns, terms, a, a_row, a_column, b, b_row, b_column, addend, c);
+}
+
+template <unsigned nbits, unsigned es>
+void convolution(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+					posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+	if(accelerator<nbits, es> != nullptr)
+		accelerator<nbits, es>->convolution(C, input, weight, bias, output);
+	else
+		processor::convolution<nbits, es>(C, input, weight, bias, output);
+}
+
+template <unsigned nbits, unsigned es>
+void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+							posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+	if(accelerator<nbits, es> != nullptr)
+		accelerator<nbits, es>->transposed_convolution(C, input, weight, bias, output);
+	else
+		processor::transposed_convolution<nbits, es>(C, input, weight, bias, output);
+}
+
+// The gradient with respect to the weight
+template <unsigned nbits, unsigned es>
+void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* delta,
+							posit<nbits, es>* dweight	) {
+	if(accelerator<nbits, es> != nullptr)
+		accelerator<nbits, es>->convolution_gradient(C, input, delta, dweight);
+	else
+		processor::convolution_gradient<nbits, es>(C, input, delta, dweight);
+}
 
 // output[i] = sum of input[i*step + l*inc] over l<n, for i<size
 template <unsigned nbits, unsigned es>

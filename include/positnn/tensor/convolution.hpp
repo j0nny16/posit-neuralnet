@@ -706,7 +706,7 @@ StdTensor<T> rotate_weight(StdTensor<T> const& input) {
 	return output;
 }
 
-void rotate_window(	std::vector<size_t> const& input_shape,
+inline void rotate_window(	std::vector<size_t> const& input_shape,
 					std::vector<size_t> const& weight_shape,
 					size_t const stride, size_t const  padding, size_t const dilation,
 					Window& w) {

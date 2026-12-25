@@ -1,7 +1,7 @@
 #ifndef PARALLEL_HPP
 #define PARALLEL_HPP
 
-// Loops over independent tasks on LL_THREADS threads.
+// Loops over independent tasks on LL_THREADS threads, or on fewer after set_parallel_threads().
 //
 // The threads stay alive from one loop to the next: a layer of a small network takes some 10 us, no more
 // than it takes to start a thread. Every thread that runs loops (there are several with HL_THREADS) has
@@ -20,9 +20,32 @@
 #ifdef USING_LL_THREADS
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <thread>
 #include <vector>
 #endif /* USING_LL_THREADS */
+
+#ifdef USING_LL_THREADS
+
+inline std::atomic<size_t> chosen_threads{LL_THREADS};
+
+#endif /* USING_LL_THREADS */
+
+// Number of threads that share a loop
+inline size_t parallel_threads() {
+#ifdef USING_LL_THREADS
+	return chosen_threads.load(std::memory_order_relaxed);
+#else
+	return 1;
+#endif /* USING_LL_THREADS */
+}
+
+// Lets the loops use n threads from now on, from 1 to LL_THREADS. The results do not depend on it
+inline void set_parallel_threads([[maybe_unused]] size_t const n) {
+#ifdef USING_LL_THREADS
+	chosen_threads.store(std::clamp<size_t>(n, 1, LL_THREADS), std::memory_order_relaxed);
+#endif /* USING_LL_THREADS */
+}
 
 #ifdef USING_LL_THREADS
 
@@ -45,6 +68,8 @@ public:
 		for(std::thread& t : workers)
 			t.join();
 	}
+
+	size_t size() const { return workers.size(); }
 
 	// Calls function(context, i) for every i<n_tasks, on the workers and this thread. Returns when all are done.
 	// It waits for the tasks and not for the workers: one that still sleeps holds up nobody
@@ -109,10 +134,12 @@ private:
 	// processor, as the next loop usually follows soon and to wake a thread takes long, then sleeps
 	static uint32_t wait_for_change(std::atomic<uint32_t> const& value, uint32_t const old) {
 #ifdef HL_THREADS
-		static int const patience = (LL_THREADS*HL_THREADS <= std::thread::hardware_concurrency()) ? 30000 : 100;
+		size_t constexpr pools = HL_THREADS;
 #else
-		static int const patience = (LL_THREADS <= std::thread::hardware_concurrency()) ? 30000 : 100;
+		size_t constexpr pools = 1;
 #endif /* HL_THREADS */
+		static size_t const processors = std::thread::hardware_concurrency();
+		int const patience = (parallel_threads()*pools <= processors) ? 30000 : 100;
 
 		for(int i=0; i<patience; i++) {
 			uint32_t const now = value.load(std::memory_order_acquire);
@@ -145,26 +172,21 @@ private:
 
 // The pool of the calling thread, the same one for all of its loops
 inline ThreadPool& thread_pool() {
-	static thread_local ThreadPool pool(LL_THREADS-1);
-	return pool;
+	static thread_local std::unique_ptr<ThreadPool> pool;
+	if(!pool || pool->size()!=parallel_threads()-1) {
+		pool.reset();
+		pool.reset(new ThreadPool(parallel_threads()-1));
+	}
+	return *pool;
 }
 
 #endif /* USING_LL_THREADS */
-
-// Number of threads that share a loop
-constexpr size_t parallel_threads() {
-#ifdef USING_LL_THREADS
-	return LL_THREADS;
-#else
-	return 1;
-#endif /* USING_LL_THREADS */
-}
 
 // Calls function(i) for every i<n_tasks. The tasks must not start loops themselves
 template <typename Function>
 void parallel_for(size_t const n_tasks, Function&& function) {
 #ifdef USING_LL_THREADS
-	if(n_tasks>1) {
+	if(n_tasks>1 && parallel_threads()>1) {
 		using F = std::remove_reference_t<Function>;
 		thread_pool().run(n_tasks, [](void* f, size_t i){ (*static_cast<F*>(f))(i); }, const_cast<void*>(static_cast<void const*>(&function)));
 		return;
