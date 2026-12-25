@@ -27,6 +27,10 @@ struct Channels {
 
 #if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0 && POSIT_BATCH_AVX2
 
+// Whether the functions below exist for a posit. Without AVX2 they do not, unlike the products
+template <unsigned nbits, unsigned es>
+constexpr bool has_channels = has_products<nbits, es>;
+
 // Copies the elements of channel c next to each other
 template <typename Posit>
 void gather(Channels const& C, size_t const c, Posit const* x, Posit* to) {
@@ -127,6 +131,9 @@ void combine(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es> con
 #else
 
 // Only declared: no code calls them
+
+template <unsigned nbits, unsigned es>
+constexpr bool has_channels = false;
 
 template <unsigned nbits, unsigned es>
 void mean_variance(Channels const& C, posit<nbits, es> const* x, posit<nbits, es>* mean, posit<nbits, es>* variance);

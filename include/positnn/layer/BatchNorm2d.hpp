@@ -249,7 +249,7 @@ private:
 
 	// Whether the posit library has vector code for a type, and whether this processor can run it
 	template <typename T>
-	static constexpr bool has_vectors = vectorized::has_products<T::nbits, T::es>;
+	static constexpr bool has_vectors = vectorized::has_channels<T::nbits, T::es>;
 
 	template <typename T>
 	static bool use_vectors() {
