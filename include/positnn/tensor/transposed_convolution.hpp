@@ -274,7 +274,7 @@ StdTensor<posit<nbits, es>> transposed_convolution2d(StdTensor<posit<nbits, es>>
 	size_t const out_w = transposed_output_size(in_w, kernel, stride, padding, output_padding_w, dilation);
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available() && (w == nullptr || !w->initialized) && !input.empty() && (bias.empty() || bias.size() == out_channels)) {
+		if((w == nullptr || !w->initialized) && !input.empty() && (bias.empty() || bias.size() == out_channels)) {
 			vectorized::Convolution const shape{batch_size, input.shape()[1], in_h, in_w, out_channels, out_h, out_w,
 			                                    kernel, kernel, stride, padding, dilation};
 			StdTensor<posit<nbits, es>> output({batch_size, out_channels, out_h, out_w});
@@ -411,7 +411,7 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_backward_input(StdTensor<po
 
 	// The gradient of the input is a convolution of the gradient of the output
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available() && (w == nullptr || !w->initialized) && !grad_output.empty()) {
+		if((w == nullptr || !w->initialized) && !grad_output.empty()) {
 			vectorized::Convolution const shape{batch_size, grad_output.shape()[1], out_h, out_w, in_channels, in_height, in_width,
 			                                    kernel, kernel, stride, padding, dilation};
 			StdTensor<posit<nbits, es>> grad_input({batch_size, in_channels, in_height, in_width});
@@ -545,7 +545,7 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_gradient(StdTensor<posit<nb
 
 	// The gradient of the same weight in a convolution that takes delta back to the input
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available() && (w == nullptr || !w->initialized) && !input.empty() && !delta.empty()) {
+		if((w == nullptr || !w->initialized) && !input.empty() && !delta.empty()) {
 			vectorized::Convolution const shape{input.shape()[0], out_channels, out_h, out_w, in_channels, in_h, in_w,
 			                                    kernel, kernel, stride, padding, dilation};
 			StdTensor<posit<nbits, es>> dweight({in_channels, out_channels, kernel, kernel});

@@ -2,8 +2,13 @@ cmake_minimum_required(VERSION 3.12 FATAL_ERROR)
 project(mnist_lenet5)
 
 # USER flags (change here) ################################################
-# Threads
-add_definitions(-D LL_THREADS=4)
+# Threads: one for every core. The results do not depend on their number
+cmake_host_system_information(RESULT CORES QUERY NUMBER_OF_PHYSICAL_CORES)
+if(CORES LESS 1)
+	set(CORES 1)
+endif()
+set(LL_THREADS ${CORES} CACHE STRING "Threads of a layer")
+add_definitions(-D LL_THREADS=${LL_THREADS})
 add_definitions(-D HL_THREADS=1)
 
 # Quire mode (0 = disabled, 1 = old standard, 2 = new standard)
@@ -12,10 +17,9 @@ add_definitions(-D QUIRE_MODE=1)
 # Underflow mode (0 = disabled, -1 = round, 1 = underflows <minpos/2^1, 2 = underflow <minpos/2^2, ...)
 add_definitions(-D UNDERFLOW_MODE=0)
 
-# Optimization
-set(USE_SSE OFF)
-set(USE_AVX OFF)
-set(USE_AVX2 OFF)
+# Build for the processor of this computer, with every vector instruction that it has. The program may not run on
+# another one. OFF: for any processor of this kind. AVX2 is used even then, if the program finds it when it runs
+option(NATIVE "Build for the processor of this computer" ON)
 ###########################################################################
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -23,26 +27,17 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Optimization flags ######################################################
-# Unix
-if(CMAKE_COMPILER_IS_GNUCXX OR MINGW OR
-   CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+if(NATIVE)
 	include(CheckCXXCompilerFlag)
-    check_cxx_compiler_flag("-msse3" COMPILER_HAS_SSE_FLAG)
-    check_cxx_compiler_flag("-mavx"  COMPILER_HAS_AVX_FLAG)
-    check_cxx_compiler_flag("-mavx2" COMPILER_HAS_AVX2_FLAG)
-
-    # set Streaming SIMD Extension (SSE) instructions
-	if(USE_SSE AND COMPILER_HAS_SSE_FLAG)
-		set(EXTRA_C_FLAGS "${EXTRA_C_FLAGS} -msse3")
-	endif(USE_SSE AND COMPILER_HAS_SSE_FLAG)
-    # set Advanced Vector Extensions (AVX)
-	if(USE_AVX AND COMPILER_HAS_AVX_FLAG)
-		set(EXTRA_C_FLAGS "${EXTRA_C_FLAGS} -mavx")
-	endif(USE_AVX AND COMPILER_HAS_AVX_FLAG)
-    # set Advanced Vector Extensions 2 (AVX2)
-	if(USE_AVX2 AND COMPILER_HAS_AVX2_FLAG)
-		set(EXTRA_C_FLAGS "${EXTRA_C_FLAGS} -mavx2 -march=core-avx2")
-	endif(USE_AVX2 AND COMPILER_HAS_AVX2_FLAG)
+	check_cxx_compiler_flag("-march=native" COMPILER_HAS_NATIVE_FLAG)
+	if(COMPILER_HAS_NATIVE_FLAG)
+		set(EXTRA_C_FLAGS "${EXTRA_C_FLAGS} -march=native")
+	else()
+		check_cxx_compiler_flag("-mcpu=native" COMPILER_HAS_NATIVE_CPU_FLAG)
+		if(COMPILER_HAS_NATIVE_CPU_FLAG)
+			set(EXTRA_C_FLAGS "${EXTRA_C_FLAGS} -mcpu=native")
+		endif()
+	endif()
 endif()
 
 find_package (Threads)

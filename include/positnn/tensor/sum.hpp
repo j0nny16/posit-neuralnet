@@ -66,10 +66,8 @@ StdTensor<posit<nbits, es>> sum_first (const StdTensor<posit<nbits, es>>& input)
 	const size_t size = output.size();
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::sums<nbits, es>(size, input.data(), 1, input.shape()[0], input.strides()[0], output.data());
-			return output;
-		}
+		vectorized::sums<nbits, es>(size, input.data(), 1, input.shape()[0], input.strides()[0], output.data());
+		return output;
 	}
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
@@ -118,10 +116,8 @@ StdTensor<posit<nbits, es>> sum_first(const StdTensor<posit<nbits, es>>& input){
 	size_t const stride = input.strides()[0];
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::sums<nbits, es>(output.size(), input.data(), 1, input.shape()[0], stride, output.data());
-			return output;
-		}
+		vectorized::sums<nbits, es>(output.size(), input.data(), 1, input.shape()[0], stride, output.data());
+		return output;
 	}
 
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY
@@ -194,10 +190,8 @@ StdTensor<posit<nbits, es>> sum_last2 (const StdTensor<posit<nbits, es>>& input)
 	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : input.size();
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
-			return output;
-		}
+		vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
+		return output;
 	}
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
@@ -255,10 +249,8 @@ StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) 
 	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : input.size();
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
-			return output;
-		}
+		vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
+		return output;
 	}
 
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY

@@ -25,11 +25,7 @@ struct Channels {
 	size_t runs() const { return samples*channels; }
 };
 
-#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0 && POSIT_BATCH_AVX2
-
-// Whether the functions below exist for a posit. Without AVX2 they do not, unlike the products
-template <unsigned nbits, unsigned es>
-constexpr bool has_channels = has_products<nbits, es>;
+#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
 
 // Copies the elements of channel c next to each other
 template <typename Posit>
@@ -111,19 +107,34 @@ void combine(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es> con
 	// Products of one row, alpha and beta[c], with a column for every element: a and b
 	for_runs(C, [&](size_t const c, size_t const run){
 		Posit const row[2] = {alpha, beta[c]};
-		double numbers[2] = {static_cast<double>(alpha), static_cast<double>(beta[c])};
 		ptrdiff_t const first = 0, both[2] = {0, 1}, other[2] = {0, static_cast<ptrdiff_t>(part)};
 		std::vector<Posit> terms(2*part), addend(part, gamma[c]);
 
 		for(size_t from=0; from<C.pixels; from+=part) {
 			size_t const count = std::min(part, C.pixels-from);
+			Posit* const to = d+run+from;
 			std::copy_n(a+run+from, count, terms.data());
 			std::copy_n(b+run+from, count, terms.data()+part);
-			extent const range = batch::join(batch::extent_of(terms.data(), count), batch::extent_of(terms.data()+part, count));
-			batch::multiply<nbits, es, uint8_t, double>(	{numbers, &first, both}, batch::extent_of(row, 2), 1,
-															{terms.data(), columns.data(), other}, range, count, 2, addend.data(),
-															{d+run+from, &first, 1}	);
-			batch::mul(count, d+run+from, factor[c], d+run+from);
+			bool done = false;
+#if POSIT_BATCH_AVX2
+			if constexpr(batch::vectorizable<nbits, es, uint8_t>) {
+				if(use_vectors<nbits, es>()) {
+					double const numbers[2] = {static_cast<double>(alpha), static_cast<double>(beta[c])};
+					batch::extent const range = batch::join(batch::extent_of(terms.data(), count), batch::extent_of(terms.data()+part, count));
+					batch::multiply<nbits, es, uint8_t, double>(	{numbers, &first, both}, batch::extent_of(row, 2), 1,
+																	{terms.data(), columns.data(), other}, range, count, 2, addend.data(),
+																	{to, &first, 1}	);
+					done = true;
+				}
+			}
+#endif /* POSIT_BATCH_AVX2 */
+			if(!done) {
+				namespace portable = sw::universal::posit_portable;
+				portable::values const x(row, 2), y(terms.data(), 2*part);
+				portable::products<nbits, es, uint8_t> const p({y, columns.data(), other}, count, 2, addend.data());
+				p.run({x, &first, both}, 0, 1, to, &first, 1);
+			}
+			batch::mul(count, to, factor[c], to);
 		}
 	});
 }
@@ -131,9 +142,6 @@ void combine(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es> con
 #else
 
 // Only declared: no code calls them
-
-template <unsigned nbits, unsigned es>
-constexpr bool has_channels = false;
 
 template <unsigned nbits, unsigned es>
 void mean_variance(Channels const& C, posit<nbits, es> const* x, posit<nbits, es>* mean, posit<nbits, es>* variance);

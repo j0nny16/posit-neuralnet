@@ -119,48 +119,87 @@ POSIT_AVX2 void maximum_of_images(	posit<nbits, es> const* const input, size_t c
 
 #endif /* POSITNN_VECTORIZED && POSIT_BATCH_AVX2 */
 
-// Maximum pooling without padding for the usual windows, with vector code. It needs no Window. Returns false if the
+// The same for windows of any size, one after another and without vector code
+template <unsigned nbits, unsigned es>
+void maximum_of_images(	size_t const kernel_size, size_t const stride, posit<nbits, es> const* const input, size_t const height, size_t const width,
+						size_t const first, size_t const last, posit<nbits, es>* output, size_t* max_idx	) {
+
+	size_t const out_h = (height-kernel_size)/stride + 1, out_w = (width-kernel_size)/stride + 1;
+	output += first*out_h*out_w;
+	if(max_idx != NULL)
+		max_idx += first*out_h*out_w;
+
+	for(size_t n=first; n<last; n++)
+		for(size_t y=0; y<out_h; y++)
+			for(size_t x=0; x<out_w; x++) {
+				size_t const corner = (n*height + y*stride)*width + x*stride;
+				size_t position = corner;
+				posit<nbits, es> largest = input[corner];
+				for(size_t m=0; m<kernel_size; m++)
+					for(size_t k=0; k<kernel_size; k++) {
+						size_t const i = corner + m*width + k;
+						bool const larger = largest < input[i];
+						largest = (larger) ? input[i] : largest;
+						position = (larger) ? i : position;
+					}
+				*output++ = largest;
+				if(max_idx != NULL)
+					*max_idx++ = position;
+			}
+}
+
+// Maximum pooling without padding, with vector code for the usual windows. It needs no Window. Returns false if the
 // output has to be computed otherwise
 template <unsigned nbits, unsigned es>
 bool maximumpool2d_vectorized(	StdTensor<posit<nbits, es>> const& input,
 								size_t const kernel_size, size_t const stride, size_t const padding,
 								std::vector<size_t>* max_idx, Window const* w,
 								StdTensor<posit<nbits, es>>& output	) {
-#if POSITNN_VECTORIZED && POSIT_BATCH_AVX2
+#if POSITNN_VECTORIZED
 	using Posit = posit<nbits, es>;
 
+	if(padding!=0 || kernel_size==0 || (w!=NULL && w->initialized) || input.empty())
+		return false;
+
+	size_t const images = input.shape()[0]*input.shape()[1];
+	size_t const height = input.shape()[2], width = input.shape()[3];
+	if(height<kernel_size || width<kernel_size)
+		return false;
+
+	void (*compute)(Posit const*, size_t, size_t, size_t, size_t, size_t, Posit*, size_t*) = NULL;
+#if POSIT_BATCH_AVX2
 	if constexpr(arrays::is_native<Posit>) {
-		if(!sw::universal::posit_batch::available() || padding!=0 || (w!=NULL && w->initialized) || input.empty())
-			return false;
-
-		size_t const images = input.shape()[0]*input.shape()[1];
-		size_t const height = input.shape()[2], width = input.shape()[3];
-		if(height<kernel_size || width<kernel_size || height*width>=(size_t(1)<<30))
-			return false;
-
-		void (*compute)(Posit const*, size_t, size_t, size_t, size_t, size_t, Posit*, size_t*) = NULL;
-		if(kernel_size==2 && stride==2)
-			compute = &maximum_of_images<2, 2, nbits, es>;
-		else if(kernel_size==3 && stride==2)
-			compute = &maximum_of_images<3, 2, nbits, es>;
-		else if(kernel_size==2 && stride==1)
-			compute = &maximum_of_images<2, 1, nbits, es>;
-		else if(kernel_size==3 && stride==1)
-			compute = &maximum_of_images<3, 1, nbits, es>;
-		else
-			return false;
-
-		output = StdTensor<Posit>({input.shape()[0], input.shape()[1], (height-kernel_size)/stride + 1, (width-kernel_size)/stride + 1});
-		if(max_idx != NULL)
-			max_idx->resize(output.size());
-
-		parallel_blocks(images, 1 + 8*arrays::block/(height*width), 1, [&](size_t const begin, size_t const end){
-			compute(input.data(), input.size(), height, width, begin, end, output.data(), (max_idx!=NULL) ? max_idx->data() : NULL);
-		});
-		return true;
+		if(sw::universal::posit_batch::available() && height*width<(size_t(1)<<30)) {
+			if(kernel_size==2 && stride==2)
+				compute = &maximum_of_images<2, 2, nbits, es>;
+			else if(kernel_size==3 && stride==2)
+				compute = &maximum_of_images<3, 2, nbits, es>;
+			else if(kernel_size==2 && stride==1)
+				compute = &maximum_of_images<2, 1, nbits, es>;
+			else if(kernel_size==3 && stride==1)
+				compute = &maximum_of_images<3, 1, nbits, es>;
+		}
 	}
-#endif /* POSITNN_VECTORIZED && POSIT_BATCH_AVX2 */
+#endif /* POSIT_BATCH_AVX2 */
+
+	output = StdTensor<Posit>({input.shape()[0], input.shape()[1], (height-kernel_size)/stride + 1, (width-kernel_size)/stride + 1});
+	size_t* idx = NULL;
+	if(max_idx != NULL) {
+		max_idx->resize(output.size());
+		idx = max_idx->data();
+	}
+
+	size_t const pixels = ((compute!=NULL) ? 8 : 1)*arrays::block;		// that are worth a task
+	parallel_blocks(images, 1 + pixels/(height*width), 1, [&](size_t const begin, size_t const end){
+		if(compute != NULL)
+			compute(input.data(), input.size(), height, width, begin, end, output.data(), idx);
+		else
+			maximum_of_images(kernel_size, stride, input.data(), height, width, begin, end, output.data(), idx);
+	});
+	return true;
+#else
 	return false;
+#endif /* POSITNN_VECTORIZED */
 }
 
 template <unsigned nbits, unsigned es>

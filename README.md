@@ -70,10 +70,13 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
 - Optimizer: SGD
 - Tensor class: StdTensor
 - Parallelization: multithreading with std::thread
-- Vector code (AVX2) for posits of 8, 16 and 32 bits: every result is the one of the loops with quires, bit for bit. `POSITNN_VECTORIZED=0` turns it off
+- Fast by default, with the results of the loops with quires, bit for bit:
+  - vector code for posits of 8, 16 and 32 bits on processors with AVX2, and scalar code for other processors and other posits of up to 32 bits. The program chooses when it runs
+  - the CMakeLists.txt of the examples build for the processor at hand (`-DNATIVE=OFF` for a program that other computers can run) with one thread for every core (`-DLL_THREADS=4` for another number)
+  - `POSITNN_VECTORIZED=0` turns the fast code off
 
 ## Usage
-- Copy the CMakeLists.txt inside examples and adapt to your setup, namely, the directories of universal and PositNN, and number of threads
+- Copy the CMakeLists.txt inside examples and adapt to your setup, namely, the directories of universal and PositNN
 - Build your project
 ```shell
 $ mkdir build; cd build

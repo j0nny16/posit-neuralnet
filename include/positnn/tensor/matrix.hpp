@@ -107,7 +107,7 @@ bool matmul_vectorized(	StdTensor<posit<nbits, es>> const& a, bool const transpo
 						StdTensor<posit<nbits, es>> const* c, StdTensor<posit<nbits, es>>& d	) {
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(!vectorized::available() || a.empty() || b.empty())
+		if(a.empty() || b.empty())
 			return false;
 
 		size_t const rows = (transposed_a) ? a.strides()[0] : a.shape()[0];
@@ -189,10 +189,8 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 	size_t const loop_stride = axis_size*stride;
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::dots<nbits, es>(size, a.data(), b.data(), axis_size, stride, c.data());
-			return c;
-		}
+		vectorized::dots<nbits, es>(size, a.data(), b.data(), axis_size, stride, c.data());
+		return c;
 	}
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
@@ -273,10 +271,8 @@ StdTensor<posit<nbits, es>> dot(const StdTensor<posit<nbits, es>>& a,
 	size_t const loop_stride = axis_size*stride;
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(vectorized::available()) {
-			vectorized::dots<nbits, es>(c.size(), a.data(), b.data(), axis_size, stride, c.data());
-			return c;
-		}
+		vectorized::dots<nbits, es>(c.size(), a.data(), b.data(), axis_size, stride, c.data());
+		return c;
 	}
 
 	for(i=0; i<size; i+=loop_stride) {	// loop blocks

@@ -5,9 +5,9 @@
 // (universal/number/posit/batch.hpp) and LL_THREADS threads.
 //
 // Every output is the exact sum of its products rounded once: what the loops with quires in matrix.hpp,
-// convolution.hpp and transposed_convolution.hpp compute, bit for bit. Programs for processors without AVX2
-// (POSIT_BATCH_AVX2=0) get scalar code of the library. The loops remain for posits that have neither, for
-// QUIRE_MODE=0, which rounds every product, and for POSITNN_VECTORIZED=0.
+// convolution.hpp and transposed_convolution.hpp compute, bit for bit. There are two versions: `vectors` for posits of
+// 8, 16 and 32 bits on processors with AVX2, and `scalar` for the others. The program asks the processor when it runs.
+// The loops remain for posits that have neither, for QUIRE_MODE=0, which rounds every product, and for POSITNN_VECTORIZED=0.
 
 // General headers
 #include <algorithm>
@@ -38,19 +38,11 @@ struct Convolution {
 	size_t stride, padding, dilation;
 };
 
-#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0 && POSIT_BATCH_AVX2
+#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
 
 namespace batch = sw::universal::posit_batch;
 
-template <unsigned nbits, unsigned es>
-constexpr bool has_products = batch::vectorizable<nbits, es, uint8_t>;
-
-inline bool available() {
-	return batch::available();
-}
-
 using Offsets = std::vector<ptrdiff_t>;
-using batch::extent;
 
 // 0, step, 2*step, ...
 inline Offsets offsets(size_t const n, size_t const step) {
@@ -59,6 +51,13 @@ inline Offsets offsets(size_t const n, size_t const step) {
 		o[i] = static_cast<ptrdiff_t>(i*step);
 	return o;
 }
+
+#if POSIT_BATCH_AVX2
+
+// With AVX2
+namespace vectors {
+
+using batch::extent;
 
 // Outputs that are worth a task of their own, some 20 us, if each has this many terms
 inline size_t worth_a_task(size_t const terms) {
@@ -847,21 +846,14 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	sums[0]->round(out, settle);
 }
 
-#elif POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
+} // namespace vectors
 
-// Without AVX2: the same sums with the scalar arithmetic of the processor
+#endif /* POSIT_BATCH_AVX2 */
 
-namespace batch = sw::universal::posit_batch;
+// The same sums with the scalar arithmetic of the processor
+namespace scalar {
+
 namespace portable = sw::universal::posit_portable;
-
-template <unsigned nbits, unsigned es>
-constexpr bool has_products = portable::supported<nbits, es>;
-
-inline bool available() {
-	return true;
-}
-
-using Offsets = std::vector<ptrdiff_t>;
 
 // Outputs that are worth a task of their own, some 20 us, if each has this many terms
 inline size_t worth_a_task(size_t const terms) {
@@ -903,12 +895,6 @@ void matmul(size_t const rows, size_t const columns, size_t const terms,
 			posit<nbits, es> const* a, size_t const a_row, size_t const a_column,
 			posit<nbits, es> const* b, size_t const b_row, size_t const b_column,
 			posit<nbits, es> const* addend, posit<nbits, es>* c	) {
-	auto offsets = [](size_t const n, size_t const step){
-		Offsets o(n);
-		for(size_t i=0; i<n; i++)
-			o[i] = static_cast<ptrdiff_t>(i*step);
-		return o;
-	};
 	multiply<nbits, es>(rows, columns, terms,
 						portable::values(a, rows*terms), offsets(rows, a_row), offsets(terms, a_column),
 						portable::values(b, columns*terms), offsets(columns, b_row), offsets(terms, b_column), addend, c, columns, 1);
@@ -1046,41 +1032,67 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	});
 }
 
+} // namespace scalar
+
+// Whether the functions below exist for a posit
+template <unsigned nbits, unsigned es>
+constexpr bool has_products = scalar::portable::supported<nbits, es>;
+
+#if POSIT_BATCH_AVX2
+
+// Whether to call the version with AVX2: it exists for the posit, and this processor can run it
+template <unsigned nbits, unsigned es>
+bool use_vectors() {
+	if constexpr(batch::vectorizable<nbits, es, uint8_t>)
+		return batch::available();
+	else
+		return false;
+}
+
+#define POSITNN_CHOOSE(function, ...)								\
+	if constexpr(batch::vectorizable<nbits, es, uint8_t>) {			\
+		if(use_vectors<nbits, es>()) {								\
+			vectors::function<nbits, es>(__VA_ARGS__);				\
+			return;													\
+		}															\
+	}																\
+	scalar::function<nbits, es>(__VA_ARGS__)
+
 #else
 
-// Only declared: no code calls them
+#define POSITNN_CHOOSE(function, ...) scalar::function<nbits, es>(__VA_ARGS__)
 
+#endif /* POSIT_BATCH_AVX2 */
+
+// c[i*columns + j] = addend[j] + sum of a[i*a_row + k*a_column]*b[j*b_row + k*b_column] over k<terms
 template <unsigned nbits, unsigned es>
-constexpr bool has_products = false;
-
-inline bool available() {
-	return false;
+void matmul(size_t const rows, size_t const columns, size_t const terms,
+			posit<nbits, es> const* a, size_t const a_row, size_t const a_column,
+			posit<nbits, es> const* b, size_t const b_row, size_t const b_column,
+			posit<nbits, es> const* addend, posit<nbits, es>* c	) {
+	POSITNN_CHOOSE(matmul, rows, columns, terms, a, a_row, a_column, b, b_row, b_column, addend, c);
 }
 
 template <unsigned nbits, unsigned es>
-void matmul(size_t rows, size_t columns, size_t terms,
-			posit<nbits, es> const* a, size_t a_row, size_t a_column,
-			posit<nbits, es> const* b, size_t b_row, size_t b_column,
-			posit<nbits, es> const* addend, posit<nbits, es>* c);
+void convolution(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+					posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+	POSITNN_CHOOSE(convolution, C, input, weight, bias, output);
+}
 
 template <unsigned nbits, unsigned es>
-void convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight, posit<nbits, es> const* bias, posit<nbits, es>* output);
+void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+							posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+	POSITNN_CHOOSE(transposed_convolution, C, input, weight, bias, output);
+}
 
+// The gradient with respect to the weight
 template <unsigned nbits, unsigned es>
-void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight, posit<nbits, es> const* bias, posit<nbits, es>* output);
+void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* delta,
+							posit<nbits, es>* dweight	) {
+	POSITNN_CHOOSE(convolution_gradient, C, input, delta, dweight);
+}
 
-template <unsigned nbits, unsigned es>
-void convolution_gradient(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* delta, posit<nbits, es>* dweight);
-
-template <unsigned nbits, unsigned es>
-void sums(size_t size, posit<nbits, es> const* input, size_t step, size_t n, size_t inc, posit<nbits, es>* output);
-
-template <unsigned nbits, unsigned es>
-void dots(size_t size, posit<nbits, es> const* a, posit<nbits, es> const* b, size_t axis_size, size_t stride, posit<nbits, es>* output);
-
-#endif
-
-#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
+#undef POSITNN_CHOOSE
 
 // output[i] = sum of input[i*step + l*inc] over l<n, for i<size
 template <unsigned nbits, unsigned es>
@@ -1103,6 +1115,34 @@ void dots(	size_t const size, posit<nbits, es> const* a, posit<nbits, es> const*
 		}
 	});
 }
+
+#else
+
+// Only declared: no code calls them
+
+template <unsigned nbits, unsigned es>
+constexpr bool has_products = false;
+
+template <unsigned nbits, unsigned es>
+void matmul(size_t rows, size_t columns, size_t terms,
+			posit<nbits, es> const* a, size_t a_row, size_t a_column,
+			posit<nbits, es> const* b, size_t b_row, size_t b_column,
+			posit<nbits, es> const* addend, posit<nbits, es>* c);
+
+template <unsigned nbits, unsigned es>
+void convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight, posit<nbits, es> const* bias, posit<nbits, es>* output);
+
+template <unsigned nbits, unsigned es>
+void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight, posit<nbits, es> const* bias, posit<nbits, es>* output);
+
+template <unsigned nbits, unsigned es>
+void convolution_gradient(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* delta, posit<nbits, es>* dweight);
+
+template <unsigned nbits, unsigned es>
+void sums(size_t size, posit<nbits, es> const* input, size_t step, size_t n, size_t inc, posit<nbits, es>* output);
+
+template <unsigned nbits, unsigned es>
+void dots(size_t size, posit<nbits, es> const* a, posit<nbits, es> const* b, size_t axis_size, size_t stride, posit<nbits, es>* output);
 
 #endif
 

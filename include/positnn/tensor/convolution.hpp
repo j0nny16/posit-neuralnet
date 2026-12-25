@@ -34,7 +34,7 @@ bool convolution2d_vectorized(	StdTensor<posit<nbits, es>> const& input,
 								Window const* w, StdTensor<posit<nbits, es>>& output	) {
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(!vectorized::available() || dilation_input!=1 || (w!=NULL && w->initialized) || input.empty() || weight.empty())
+		if(dilation_input!=1 || (w!=NULL && w->initialized) || input.empty() || weight.empty())
 			return false;
 
 		std::vector<size_t> const& x = input.shape();
@@ -64,7 +64,7 @@ bool convolution2d_gradient_vectorized(	StdTensor<posit<nbits, es>> const& input
 										Window const* w, StdTensor<posit<nbits, es>>& dweight	) {
 
 	if constexpr(vectorized::has_products<nbits, es>) {
-		if(!vectorized::available() || (w!=NULL && w->initialized) || input.empty() || delta.empty())
+		if((w!=NULL && w->initialized) || input.empty() || delta.empty())
 			return false;
 
 		std::vector<size_t> const& x = input.shape();
