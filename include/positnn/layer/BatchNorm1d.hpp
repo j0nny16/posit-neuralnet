@@ -2,6 +2,7 @@
 #define BATCHNORM1D_HPP
 
 // General headers
+#include <stdexcept>
 #include <universal/number/posit/posit.hpp>
 
 // Custom headers
@@ -67,6 +68,7 @@ public:
 		}
 		else {
 			y = normalize(x, running_mean, running_variance);	
+			x_norm = StdTensor<Posit>();	// of an earlier batch
 		}
 
 		//scale and shift
@@ -79,6 +81,9 @@ public:
 	}
 
 	StdTensor<Posit> backward(StdTensor<Posit> delta) {
+		if(x_norm.empty() || delta.shape()!=x_norm.shape())
+			throw std::runtime_error("[BatchNorm1d] backward() needs a forward() with this batch in training mode: call train() first");
+
 		if(affine)
 			gradient(delta);
 

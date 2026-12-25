@@ -8,10 +8,8 @@
 #endif /* HL_THREADS */
 
 // General headers
-#ifdef USING_HL_THREADS
-#include <thread>
-#endif /* USING_HL_THREADS */
 #include <numeric>
+#include <thread>
 #include <universal/number/posit/posit.hpp>
 
 // Custom headers

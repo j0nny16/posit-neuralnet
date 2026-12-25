@@ -118,6 +118,9 @@ public:
 				eval_stddev[c] = sqrt(running_variance[c] + ForwardT(eps));
 
 			normalize(x, y, running_mean, eval_stddev);
+
+			// What an earlier batch left does not belong to this one
+			x_norm = StdTensor<BackwardT>();
 		}
 
 		if(affine) {
@@ -143,6 +146,11 @@ public:
 	//  Backward
 	// -----------------------------------------------------------------------
 	StdTensor<BackwardT> backward(StdTensor<BackwardT> const& delta) {
+		if(x_norm.empty())
+			throw std::runtime_error("[BatchNorm2d] backward() needs a forward() in training mode: call train() first");
+		if(delta.shape() != x_norm.shape())
+			throw std::invalid_argument("[BatchNorm2d] backward(): the gradient does not have the shape of the output");
+
 		size_t const M = batch * spatial;
 
 		// Channel sums: sum(delta) and sum(delta*x_norm). These are exactly the
