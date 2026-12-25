@@ -31,8 +31,10 @@ public:
 		return;
 	}
 
-#ifndef USING_LL_THREADS
+#if !defined(USING_LL_THREADS) || POSITNN_VECTORIZED
 
+	// One parameter after the other: the operations on their arrays share the threads. A thread for every
+	// parameter would need threads of its own for these loops, and would have to start them in every step
 	void step(double loss_scale=1.0) {
 		for(size_t i=0, size=_parameters.size(); i<size; i++) {
 			update_parameter(_parameters[i], i, loss_scale);

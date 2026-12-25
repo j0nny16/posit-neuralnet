@@ -22,6 +22,12 @@ public:
 		generator.seed(std::chrono::system_clock::now().time_since_epoch().count());
 	}
 
+	// The same zeros in every run. Without it they depend on the time
+	void seed(std::default_random_engine::result_type const value) {
+		generator.seed(value);
+		distribution.reset();
+	}
+
 	template <typename T>
 	StdTensor<T> forward(StdTensor<T>& x) {
 		if(Layer<OptimizerT>::training) {

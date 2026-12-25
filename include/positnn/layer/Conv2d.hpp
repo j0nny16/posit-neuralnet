@@ -106,10 +106,14 @@ public:
 
 		// If there are many samples
 		if(input.dim()>1 && input.shape()[0]>1){
+#ifndef POSITNN_CONV2D_GRADIENT_SUM		// defined: the sum over the batch, as in the version of July 2026
 			temp_weight_gradient /= input.shape()[0];
+#endif
 
 			temp_bias_gradient = sum_first(temp_bias_gradient);
+#ifndef POSITNN_CONV2D_GRADIENT_SUM
 			temp_bias_gradient /= input.shape()[0];
+#endif
 		}
 
 		weight_gradient += temp_weight_gradient;
