@@ -5,9 +5,9 @@
 // (universal/number/posit/batch.hpp) and LL_THREADS threads.
 //
 // Every output is the exact sum of its products rounded once: what the loops with quires in matrix.hpp,
-// convolution.hpp and transposed_convolution.hpp compute, bit for bit. Those loops remain for posits without
-// vector code, for processors without AVX2, for QUIRE_MODE=0, which rounds every product, and for
-// POSITNN_VECTORIZED=0.
+// convolution.hpp and transposed_convolution.hpp compute, bit for bit. Programs for processors without AVX2
+// (POSIT_BATCH_AVX2=0) get scalar code of the library. The loops remain for posits that have neither, for
+// QUIRE_MODE=0, which rounds every product, and for POSITNN_VECTORIZED=0.
 
 // General headers
 #include <algorithm>
@@ -847,25 +847,202 @@ void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, 
 	sums[0]->round(out, settle);
 }
 
-// output[i] = sum of input[i*step + l*inc] over l<n, for i<size
+#elif POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
+
+// Without AVX2: the same sums with the scalar arithmetic of the processor
+
+namespace batch = sw::universal::posit_batch;
+namespace portable = sw::universal::posit_portable;
+
 template <unsigned nbits, unsigned es>
-void sums(	size_t const size, posit<nbits, es> const* input, size_t const step,
-			size_t const n, size_t const inc, posit<nbits, es>* output	) {
-	parallel_blocks(size, 1 + 40000/(n+1), 1, [&](size_t const begin, size_t const end){
-		for(size_t i=begin; i<end; i++)
-			output[i] = batch::fused_sum(n, input + i*step, inc);
+constexpr bool has_products = portable::supported<nbits, es>;
+
+inline bool available() {
+	return true;
+}
+
+using Offsets = std::vector<ptrdiff_t>;
+
+// Outputs that are worth a task of their own, some 20 us, if each has this many terms
+inline size_t worth_a_task(size_t const terms) {
+	return 1 + static_cast<size_t>(20000 / (10 + 0.16*static_cast<double>(terms)));
+}
+
+// c[i*c_row + j*c_column] = addend[j] + sum of a(i,k)*b(j,k) over k<terms, for a[a_row[i] + a_column[k]] and b likewise
+template <unsigned nbits, unsigned es>
+void multiply(	size_t const rows, size_t const columns, size_t const terms,
+				portable::values const& a, Offsets const& a_row, Offsets const& a_column,
+				portable::values const& b, Offsets const& b_row, Offsets const& b_column,
+				posit<nbits, es> const* addend, posit<nbits, es>* c, size_t const c_row, size_t const c_column	) {
+
+	using Products = portable::products<nbits, es, uint8_t>;
+
+	Offsets out_row(rows);
+	for(size_t i=0; i<rows; i++)
+		out_row[i] = static_cast<ptrdiff_t>(i*c_row);
+	portable::operand const A{a, a_row.data(), a_column.data()};
+	ptrdiff_t const step = static_cast<ptrdiff_t>(c_column);
+
+	if(columns > rows) {
+		// Every thread prepares its own part of b
+		parallel_blocks(columns, worth_a_task(terms)/rows + 1, std::max<size_t>(portable::panel_width, 64), [&](size_t const begin, size_t const end){
+			Products const p({b, b_row.data()+begin, b_column.data()}, end-begin, terms, (addend!=nullptr) ? addend+begin : nullptr);
+			p.run(A, 0, rows, c + begin*c_column, out_row.data(), step);
+		});
+	}
+	else {
+		Products const p({b, b_row.data(), b_column.data()}, columns, terms, addend);
+		parallel_blocks(rows, worth_a_task(terms)/columns + 1, portable::kernel_rows, [&](size_t const begin, size_t const end){
+			p.run(A, begin, end, c, out_row.data(), step);
+		});
+	}
+}
+
+template <unsigned nbits, unsigned es>
+void matmul(size_t const rows, size_t const columns, size_t const terms,
+			posit<nbits, es> const* a, size_t const a_row, size_t const a_column,
+			posit<nbits, es> const* b, size_t const b_row, size_t const b_column,
+			posit<nbits, es> const* addend, posit<nbits, es>* c	) {
+	auto offsets = [](size_t const n, size_t const step){
+		Offsets o(n);
+		for(size_t i=0; i<n; i++)
+			o[i] = static_cast<ptrdiff_t>(i*step);
+		return o;
+	};
+	multiply<nbits, es>(rows, columns, terms,
+						portable::values(a, rows*terms), offsets(rows, a_row), offsets(terms, a_column),
+						portable::values(b, columns*terms), offsets(columns, b_row), offsets(terms, b_column), addend, c, columns, 1);
+}
+
+// Images with their pixels `spread` apart, inside a border of zeros
+struct Canvas {
+	size_t height, width, top, left, spread, row, image;
+
+	Canvas(size_t const _height, size_t const _width, size_t const _top, size_t const _left, size_t const all_rows, size_t const all_columns, size_t const _spread=1) :
+		height(_height), width(_width), top(_top), left(_left), spread(_spread), row(all_columns), image(all_rows*all_columns)
+	{ }
+
+	template <unsigned nbits, unsigned es>
+	portable::values read(posit<nbits, es> const* x, size_t const n) const {
+		portable::values v(n*image);
+		for(size_t i=0; i<n; i++)
+			for(size_t h=0; h<height; h++) {
+				size_t const at = i*image + (top+h*spread)*row + left;
+				if(spread == 1)
+					v.put(x + (i*height + h)*width, width, at);
+				else
+					for(size_t w=0; w<width; w++)
+						v.put(x + (i*height + h)*width + w, 1, at + w*spread);
+			}
+		return v;
+	}
+};
+
+// A convolution and a transposed one: every output pixel is a row of a product with the weight
+template <unsigned nbits, unsigned es>
+void pixels_by_weights(	Convolution const& C, Canvas const& canvas, Offsets const& x_pixel, Offsets const& x_column,
+						posit<nbits, es> const* input, portable::values const& weight, Offsets const& w_row, Offsets const& w_column,
+						posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+
+	size_t const terms = w_column.size(), pixels = x_pixel.size(), output_size = C.out_channels*pixels;
+	portable::products<nbits, es, uint8_t> const p({weight, w_row.data(), w_column.data()}, C.out_channels, terms, bias);
+
+	parallel_blocks(C.batch, worth_a_task(terms)/output_size + 1, 1, [&](size_t const begin, size_t const end){
+		Offsets out_row(pixels);
+		for(size_t r=0; r<pixels; r++)
+			out_row[r] = static_cast<ptrdiff_t>(r);
+		for(size_t s=begin; s<end; s++) {
+			portable::values const x = canvas.read(input + s*C.in_channels*C.in_h*C.in_w, C.in_channels);
+			p.run({x, x_pixel.data(), x_column.data()}, 0, pixels, output + s*output_size, out_row.data(), static_cast<ptrdiff_t>(pixels));
+		}
 	});
 }
 
-// output[n] = sum of a[m]*b[m] over the elements m of line n along an axis of axis_size elements, stride apart
 template <unsigned nbits, unsigned es>
-void dots(	size_t const size, posit<nbits, es> const* a, posit<nbits, es> const* b,
-			size_t const axis_size, size_t const stride, posit<nbits, es>* output	) {
-	parallel_blocks(size, 1 + 20000/(axis_size+1), 1, [&](size_t const begin, size_t const end){
-		for(size_t n=begin; n<end; n++) {
-			size_t const m = n/stride*axis_size*stride + n%stride;
-			output[n] = batch::fdp(axis_size, a+m, stride, b+m, stride);
-		}
+void convolution(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+					posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+
+	size_t const terms = C.in_channels*C.kernel_h*C.kernel_w;
+	Canvas const canvas(C.in_h, C.in_w, C.padding, C.padding,
+						std::max(C.padding+C.in_h, (C.out_h-1)*C.stride + (C.kernel_h-1)*C.dilation + 1),
+						std::max(C.padding+C.in_w, (C.out_w-1)*C.stride + (C.kernel_w-1)*C.dilation + 1)	);
+	Offsets w_row, w_column, x_column, x_pixel;
+	for(size_t j=0; j<C.out_channels; j++)
+		w_row.push_back(static_cast<ptrdiff_t>(j*terms));
+	for(size_t i=0, k=0; i<C.in_channels; i++)
+		for(size_t ky=0; ky<C.kernel_h; ky++)
+			for(size_t kx=0; kx<C.kernel_w; kx++, k++) {
+				w_column.push_back(static_cast<ptrdiff_t>(k));
+				x_column.push_back(static_cast<ptrdiff_t>(i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation));
+			}
+	for(size_t y=0; y<C.out_h; y++)
+		for(size_t x=0; x<C.out_w; x++)
+			x_pixel.push_back(static_cast<ptrdiff_t>(y*C.stride*canvas.row + x*C.stride));
+
+	pixels_by_weights<nbits, es>(C, canvas, x_pixel, x_column, input, portable::values(weight, C.out_channels*terms), w_row, w_column, bias, output);
+}
+
+template <unsigned nbits, unsigned es>
+void transposed_convolution(Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* weight,
+							posit<nbits, es> const* bias, posit<nbits, es>* output	) {
+
+	size_t const kernel = C.kernel_h*C.kernel_w;
+	size_t const top = (C.kernel_h-1)*C.dilation, left = (C.kernel_w-1)*C.dilation;
+	Canvas const canvas(C.in_h, C.in_w, top, left,
+						top + std::max((C.in_h-1)*C.stride + 1, C.out_h+C.padding),
+						left + std::max((C.in_w-1)*C.stride + 1, C.out_w+C.padding), C.stride	);
+	Offsets w_row, w_column, x_column, x_pixel;
+	for(size_t j=0; j<C.out_channels; j++)
+		w_row.push_back(static_cast<ptrdiff_t>(j*kernel));
+	for(size_t i=0; i<C.in_channels; i++)
+		for(size_t ky=0; ky<C.kernel_h; ky++)
+			for(size_t kx=0; kx<C.kernel_w; kx++) {
+				w_column.push_back(static_cast<ptrdiff_t>(i*C.out_channels*kernel + ky*C.kernel_w + kx));
+				x_column.push_back(static_cast<ptrdiff_t>(i*canvas.image) - static_cast<ptrdiff_t>(ky*C.dilation*canvas.row + kx*C.dilation));
+			}
+	for(size_t y=0; y<C.out_h; y++)
+		for(size_t x=0; x<C.out_w; x++)
+			x_pixel.push_back(static_cast<ptrdiff_t>((top+y+C.padding)*canvas.row + left+x+C.padding));
+
+	pixels_by_weights<nbits, es>(C, canvas, x_pixel, x_column, input, portable::values(weight, C.in_channels*C.out_channels*kernel), w_row, w_column, bias, output);
+}
+
+// The gradient with respect to the weight: dweight[j,i,ky,kx] = sum of
+// input[s,i, y*stride + ky*dilation - padding, x*stride + kx*dilation - padding] * delta[s,j,y,x] over all s,y,x
+template <unsigned nbits, unsigned es>
+void convolution_gradient(	Convolution const& C, posit<nbits, es> const* input, posit<nbits, es> const* delta,
+							posit<nbits, es>* dweight	) {
+
+	size_t const pixels = C.out_h*C.out_w;
+	Canvas const canvas(C.in_h, C.in_w, C.padding, C.padding,
+						std::max(C.padding+C.in_h, (C.out_h-1)*C.stride + (C.kernel_h-1)*C.dilation + 1),
+						std::max(C.padding+C.in_w, (C.out_w-1)*C.stride + (C.kernel_w-1)*C.dilation + 1)	);
+	Offsets d_row, d_column, x_row, x_column;
+	for(size_t j=0; j<C.out_channels; j++)
+		d_row.push_back(static_cast<ptrdiff_t>(j*pixels));
+	for(size_t s=0; s<C.batch; s++)
+		for(size_t y=0; y<C.out_h; y++)
+			for(size_t x=0; x<C.out_w; x++) {
+				d_column.push_back(static_cast<ptrdiff_t>((s*C.out_channels*C.out_h + y)*C.out_w + x));
+				x_column.push_back(static_cast<ptrdiff_t>(s*C.in_channels*canvas.image + y*C.stride*canvas.row + x*C.stride));
+			}
+	for(size_t i=0; i<C.in_channels; i++)
+		for(size_t ky=0; ky<C.kernel_h; ky++)
+			for(size_t kx=0; kx<C.kernel_w; kx++)
+				x_row.push_back(static_cast<ptrdiff_t>(i*canvas.image + ky*C.dilation*canvas.row + kx*C.dilation));
+
+	portable::values const x = canvas.read(input, C.batch*C.in_channels), d(delta, C.batch*C.out_channels*pixels);
+	size_t const columns = x_row.size();
+
+	// Threads share the kernel positions, or the output channels
+	portable::operand const A{d, d_row.data(), d_column.data()};
+	Offsets to(C.out_channels);
+	for(size_t j=0; j<C.out_channels; j++)
+		to[j] = static_cast<ptrdiff_t>(j*columns);
+	size_t const terms = d_column.size();
+	parallel_blocks(columns, worth_a_task(terms)/C.out_channels + 1, portable::panel_width, [&](size_t const begin, size_t const end){
+		portable::products<nbits, es, uint8_t> const p({x, x_row.data()+begin, x_column.data()}, end-begin, terms);
+		p.run(A, 0, C.out_channels, dweight+begin, to.data(), 1);
 	});
 }
 
@@ -900,6 +1077,32 @@ void sums(size_t size, posit<nbits, es> const* input, size_t step, size_t n, siz
 
 template <unsigned nbits, unsigned es>
 void dots(size_t size, posit<nbits, es> const* a, posit<nbits, es> const* b, size_t axis_size, size_t stride, posit<nbits, es>* output);
+
+#endif
+
+#if POSITNN_VECTORIZED && defined(QUIRE_MODE) && QUIRE_MODE!=0
+
+// output[i] = sum of input[i*step + l*inc] over l<n, for i<size
+template <unsigned nbits, unsigned es>
+void sums(	size_t const size, posit<nbits, es> const* input, size_t const step,
+			size_t const n, size_t const inc, posit<nbits, es>* output	) {
+	parallel_blocks(size, 1 + 40000/(n+1), 1, [&](size_t const begin, size_t const end){
+		for(size_t i=begin; i<end; i++)
+			output[i] = batch::fused_sum(n, input + i*step, inc);
+	});
+}
+
+// output[n] = sum of a[m]*b[m] over the elements m of line n along an axis of axis_size elements, stride apart
+template <unsigned nbits, unsigned es>
+void dots(	size_t const size, posit<nbits, es> const* a, posit<nbits, es> const* b,
+			size_t const axis_size, size_t const stride, posit<nbits, es>* output	) {
+	parallel_blocks(size, 1 + 20000/(axis_size+1), 1, [&](size_t const begin, size_t const end){
+		for(size_t n=begin; n<end; n++) {
+			size_t const m = n/stride*axis_size*stride + n%stride;
+			output[n] = batch::fdp(axis_size, a+m, stride, b+m, stride);
+		}
+	});
+}
 
 #endif
 
