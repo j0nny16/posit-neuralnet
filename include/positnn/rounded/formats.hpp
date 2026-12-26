@@ -10,6 +10,7 @@
 //   mxfp8 mxfp8e5              E4M3, E5M2, with a power of two as the scale of every 32 numbers (E8M0)
 //   mxfp6 mxfp6e2              E3M2, E2M3, the same
 //   mxfp4                      E2M1, the same
+//   mxfp8a mxfp4a ...          ... with the scale doubled if the largest number would not fit otherwise (expAdj in OCP MX 1.1)
 //   nvfp4                      E2M1, with a scale in E4M3 for every 16 numbers and one for the tensor
 //   posit8_1                   posit<8,1> without a scale
 //   posit8_1t                  ... with one scale for the tensor, a power of two: the root of the mean square becomes about 0.6
@@ -152,6 +153,7 @@ struct Format {
 	Scale scale = Scale::none;
 	size_t block = 32;
 	int top = 0;									// power: exponent of the largest number of a block after scaling
+	float too_large = INFINITY;						// power: from here on the scale is doubled
 	float target = 1;								// fraction: what the largest number of a block becomes. tensor: the root of the mean square
 
 	bool exact() const { return elements==nullptr; }
@@ -180,6 +182,17 @@ inline Format parse_format(std::string const& name) {
 	};
 
 	if(name=="float32") { }
+	else if(name.size()>5 && name.compare(0, 4, "mxfp")==0 && name.back()=='a') {
+		f = parse_format(name.substr(0, name.size()-1));
+		f.name = name;
+		// What rounds to more than the largest number: half a step above it, or everything beyond that if the largest one is even
+		std::vector<float> const& all = f.elements->nearest;
+		float below = 0;
+		for(size_t i=0; i<Elements::entries && all[i]<f.elements->largest; i++)
+			below = all[i];
+		float const middle = f.elements->largest + (f.elements->largest-below)/2;
+		f.too_large = (name=="mxfp8a") ? std::nextafter(middle, INFINITY) : middle;
+	}
 	else if(name=="mxfp8")   floats(4, 3, 448, Scale::power, 32);
 	else if(name=="mxfp8e5") floats(5, 2, 57344, Scale::power, 32);
 	else if(name=="mxfp6")   floats(3, 2, 28, Scale::power, 32);
@@ -290,7 +303,9 @@ inline void round(Format const& f, size_t const outer, size_t const n, size_t co
 		if(!std::isfinite(most))
 			before = after = NAN;
 		else if(f.scale==Scale::power) {
-			int const e = (most==0) ? 0 : std::clamp(std::ilogb(most) - f.top, -127, 127);
+			int e = (most==0) ? 0 : std::clamp(std::ilogb(most) - f.top, -127, 127);
+			if(e<127 && std::ldexp(most, -e)>=f.too_large)
+				e++;
 			before = std::ldexp(1.0f, -e);
 			after = std::ldexp(1.0f, e);
 		}
