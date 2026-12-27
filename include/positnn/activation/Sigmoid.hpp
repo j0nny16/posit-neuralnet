@@ -2,14 +2,15 @@
 #define SIGMOID_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../utils/functions_2020.hpp"
 #include "../utils/utils.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename ForwardT, typename BackwardT=ForwardT>
 class Sigmoid {
@@ -28,9 +29,9 @@ public:
 				// the double fallback and converts to NaR. Here the argument of exp()
 				// is always <= 0, so it can only underflow and the result saturates.
 				if (x[i] >= ForwardT(0)) {
-					y[i] = ForwardT(1) / (ForwardT(1) + exp(-x[i]));
+					y[i] = ForwardT(1) / (ForwardT(1) + functions_2020::exp(-x[i]));
 				} else {
-					auto exp_x = exp(x[i]);
+					auto exp_x = functions_2020::exp(x[i]);
 					y[i] = exp_x / (ForwardT(1) + exp_x);
 				}
 			}
@@ -54,8 +55,7 @@ public:
 		BackwardT pOne(1);
 
 		for(size_t i=0, size=dx.size(); i<size; i++) {
-			convert( fam_corrected(pOne, -output[i], output[i]) ,
-					 dx[i] );
+			dx[i] = fam_corrected(pOne, -output[i], output[i]);
 		}
 		
 		return dx;

@@ -8,11 +8,9 @@
 #endif /* HL_THREADS */
 
 // General headers
-#ifdef USING_HL_THREADS
-#include <thread>
-#endif /* USING_HL_THREADS */
 #include <numeric>
-#include <universal/posit/posit>
+#include <thread>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
@@ -106,7 +104,7 @@ void forward_backward(	Model<T>& model,
 	return;
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters,
 						std::vector<std::vector<StdTensor<posit<nbits, es>>>>& gradients,
 						size_t const elem_begin, size_t const nelem){
@@ -128,7 +126,7 @@ void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters
 				q += worker_gradients[i][n];
 			}
 
-			convert(q.to_value(), aux);
+			aux = to_posit(q);
 			aux /= ngradients;
 
 			model_parameters[i].gradient[n] = aux;
@@ -143,7 +141,7 @@ void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters
 	return;
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void sum_gradients(	std::vector<Parameter<posit<nbits, es>>>& model_parameters,
 					std::vector<std::vector<StdTensor<posit<nbits, es>>>>& gradients	){
 

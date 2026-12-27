@@ -11,20 +11,21 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
+#include "products.hpp"
 #include "StdTensor.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 #ifdef USING_LL_THREADS
 
 // Function to be executed by each thread to sum first axis
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void sum_first_thread(	StdTensor<posit<nbits, es>> const& input,
 						StdTensor<posit<nbits, es>>& output,
 						size_t const i_begin, size_t const nelem	){
@@ -44,14 +45,14 @@ void sum_first_thread(	StdTensor<posit<nbits, es>> const& input,
 			q += input[j];
 		}
 
-		convert(q.to_value(), output[i]);
+		output[i] = to_posit(q);
 	}
 
 	return;
 }
 
 // Matrix sum along first axis using threads
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> sum_first (const StdTensor<posit<nbits, es>>& input){
 	std::vector<size_t> new_shape;
 	
@@ -63,6 +64,11 @@ StdTensor<posit<nbits, es>> sum_first (const StdTensor<posit<nbits, es>>& input)
 	// TODO: THROW ERROR IF SUM DIMENSIONS ARE INVALID
 	StdTensor<posit<nbits, es>> output(new_shape);
 	const size_t size = output.size();
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		vectorized::sums<nbits, es>(size, input.data(), 1, input.shape()[0], input.strides()[0], output.data());
+		return output;
+	}
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
 	std::vector<std::thread> threads;
@@ -95,7 +101,7 @@ StdTensor<posit<nbits, es>> sum_first (const StdTensor<posit<nbits, es>>& input)
 #else
 
 // Matrix sum along first axis
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> sum_first(const StdTensor<posit<nbits, es>>& input){
 	std::vector<size_t> new_shape;
 	
@@ -109,6 +115,11 @@ StdTensor<posit<nbits, es>> sum_first(const StdTensor<posit<nbits, es>>& input){
 	size_t const size = input.size();
 	size_t const stride = input.strides()[0];
 
+	if constexpr(vectorized::has_products<nbits, es>) {
+		vectorized::sums<nbits, es>(output.size(), input.data(), 1, input.shape()[0], stride, output.data());
+		return output;
+	}
+
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY
 
 	// Loop through output elements
@@ -120,7 +131,7 @@ StdTensor<posit<nbits, es>> sum_first(const StdTensor<posit<nbits, es>>& input){
 			q += input[j];
 		}
 
-		convert(q.to_value(), output[i]);
+		output[i] = to_posit(q);
 	}
 
 	return output;
@@ -131,7 +142,7 @@ StdTensor<posit<nbits, es>> sum_first(const StdTensor<posit<nbits, es>>& input){
 #ifdef USING_LL_THREADS
 
 // Function to be executed by each thread to sum last two axes
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void sum_last2_thread(	StdTensor<posit<nbits, es>> const& input,
 						StdTensor<posit<nbits, es>>& output,
 						size_t const input_begin, size_t const output_begin,
@@ -154,7 +165,7 @@ void sum_last2_thread(	StdTensor<posit<nbits, es>> const& input,
 			q += input[j];
 		}
 
-		convert(q.to_value(), output[n]);
+		output[n] = to_posit(q);
 
 		begin = end;
 		end += stride;
@@ -164,7 +175,7 @@ void sum_last2_thread(	StdTensor<posit<nbits, es>> const& input,
 }
 
 // Sum of last two axes using threads
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> sum_last2 (const StdTensor<posit<nbits, es>>& input){
 	// TODO: THROW ERROR IF SUM DIMENSIONS ARE INVALID
 	
@@ -178,6 +189,11 @@ StdTensor<posit<nbits, es>> sum_last2 (const StdTensor<posit<nbits, es>>& input)
 	StdTensor<posit<nbits, es>> output(new_shape);
 	size_t const size = output.size();
 	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : size;
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
+		return output;
+	}
 
 	const size_t max_threads = (LL_THREADS<size) ? LL_THREADS : size;
 	std::vector<std::thread> threads;
@@ -217,7 +233,7 @@ StdTensor<posit<nbits, es>> sum_last2 (const StdTensor<posit<nbits, es>>& input)
 #else
 
 // Sum of last two axes
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) {
 	// TODO: error if dim < 2
 
@@ -233,6 +249,11 @@ StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) 
 	size_t const size = output.size();
 	size_t const stride = (input.dim()>2) ? input.strides()[input.dim()-3] : size;
 
+	if constexpr(vectorized::has_products<nbits, es>) {
+		vectorized::sums<nbits, es>(size, input.data(), stride, stride, 1, output.data());
+		return output;
+	}
+
 	Quire<nbits, es> q;	// TODO: COMPUTE BEST CAPACITY
 	size_t begin = 0;
 	size_t end = stride;
@@ -246,7 +267,7 @@ StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) 
 			q += input[j];
 		}
 
-		convert(q.to_value(), output[n]);
+		output[n] = to_posit(q);
 
 		begin = end;
 		end += stride;
@@ -260,7 +281,7 @@ StdTensor<posit<nbits, es>> sum_last2(StdTensor<posit<nbits, es>> const& input) 
 /*
 
 // Matrix sum along axis
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> sum(const StdTensor<posit<nbits, es>>& a, const size_t axis=0){
 // ERROR: LOOP J IS NOT CORRECT
 	// constexpr size_t nbits = T::nbits;
@@ -287,7 +308,7 @@ StdTensor<posit<nbits, es>> sum(const StdTensor<posit<nbits, es>>& a, const size
 			for(size_t k=i+j, l=0; l<axis_size; k+=stride, l++){	// loop elements to sum
 				q += a[k];
 			}
-			convert(q.to_value(), c[n++]);
+			c[n++] = to_posit(q);
 		}
 	}
 

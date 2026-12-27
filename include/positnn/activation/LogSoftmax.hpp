@@ -2,14 +2,15 @@
 #define LOGSOFTMAX_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../utils/functions_2020.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename Posit>
 class LogSoftmax {
@@ -36,13 +37,13 @@ public:
 
 			q.clear();
 			for(size_t k=0; k<sample_size; k++) {
-				exp_x_max[j+k] = exp(x[j+k] - max);
+				exp_x_max[j+k] = functions_2020::exp(x[j+k] - max);
 				q += exp_x_max[j+k];
 			}
 
-			convert(q.to_value(), sum_exp[i]);
+			sum_exp[i] = to_posit(q);
 
-			delta = max + log(sum_exp[i]);
+			delta = max + functions_2020::log(sum_exp[i]);
 
 			for(size_t k=0; k<sample_size; k++)
 				output[j+k] -= delta;

@@ -11,17 +11,18 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
 #include "StdTensor.hpp"
 #include "Window.hpp"
 #include "convolution.hpp"		// reuse do_convolution
+#include "products.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 // ============================================================================
 //  A transposed convolution is the same correlation-style loop as a regular
@@ -190,7 +191,7 @@ inline void build_transposed_grad_weight_window(Window& w,
 // ----------------------------------------------------------------------------
 //  FORWARD
 // ----------------------------------------------------------------------------
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void transposed_convolution2d_thread(StdTensor<posit<nbits, es>> const& input,
                                      StdTensor<posit<nbits, es>> const& weight,
                                      StdTensor<posit<nbits, es>> const& bias,
@@ -236,7 +237,7 @@ void transposed_convolution2d_thread(StdTensor<posit<nbits, es>> const& input,
 					weight_in_channel += weight_in_channel_stride;
 				}
 
-				convert(q.to_value(), output[output_channel + o]);
+				output[output_channel + o] = to_posit(q);
 			}
 
 			output_channel     += output_channel_stride;
@@ -248,7 +249,7 @@ void transposed_convolution2d_thread(StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> transposed_convolution2d(StdTensor<posit<nbits, es>> const& input,
                                                      StdTensor<posit<nbits, es>> const& weight,
                                                      StdTensor<posit<nbits, es>> const& bias,
@@ -266,6 +267,16 @@ StdTensor<posit<nbits, es>> transposed_convolution2d(StdTensor<posit<nbits, es>>
 	size_t const in_w  = input.shape()[3];
 	size_t const out_h = transposed_output_size(in_h, kernel, stride, padding, output_padding, dilation);
 	size_t const out_w = transposed_output_size(in_w, kernel, stride, padding, output_padding, dilation);
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if((w == nullptr || !w->initialized) && !input.empty() && (bias.empty() || bias.size() == out_channels)) {
+			vectorized::Convolution const shape{batch_size, input.shape()[1], in_h, in_w, out_channels, out_h, out_w,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> output({batch_size, out_channels, out_h, out_w});
+			vectorized::transposed_convolution<nbits, es>(shape, input.data(), weight.data(), bias.empty() ? nullptr : bias.data(), output.data());
+			return output;
+		}
+	}
 
 	bool const owns = (w == nullptr);
 	if(owns)
@@ -320,7 +331,7 @@ StdTensor<posit<nbits, es>> transposed_convolution2d(StdTensor<posit<nbits, es>>
 // ----------------------------------------------------------------------------
 //  GRAD-INPUT
 // ----------------------------------------------------------------------------
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void transposed_convolution2d_backward_input_thread(StdTensor<posit<nbits, es>> const& grad_output,
                                                     StdTensor<posit<nbits, es>> const& weight,
                                                     StdTensor<posit<nbits, es>>& grad_input,
@@ -365,7 +376,7 @@ void transposed_convolution2d_backward_input_thread(StdTensor<posit<nbits, es>> 
 					weight_out_channel += weight_out_channel_stride;
 				}
 
-				convert(q.to_value(), grad_input[grad_in_channel + i]);
+				grad_input[grad_in_channel + i] = to_posit(q);
 			}
 
 			grad_in_channel   += grad_in_channel_stride;
@@ -377,7 +388,7 @@ void transposed_convolution2d_backward_input_thread(StdTensor<posit<nbits, es>> 
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> transposed_convolution2d_backward_input(StdTensor<posit<nbits, es>> const& grad_output,
                                                                     StdTensor<posit<nbits, es>> const& weight,
                                                                     size_t const in_height, size_t const in_width,
@@ -392,6 +403,17 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_backward_input(StdTensor<po
 
 	size_t const out_h = grad_output.shape()[2];
 	size_t const out_w = grad_output.shape()[3];
+
+	// The gradient of the input is a convolution of the gradient of the output
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if((w == nullptr || !w->initialized) && !grad_output.empty()) {
+			vectorized::Convolution const shape{batch_size, grad_output.shape()[1], out_h, out_w, in_channels, in_height, in_width,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> grad_input({batch_size, in_channels, in_height, in_width});
+			vectorized::convolution<nbits, es>(shape, grad_output.data(), weight.data(), nullptr, grad_input.data());
+			return grad_input;
+		}
+	}
 
 	bool const owns = (w == nullptr);
 	if(owns)
@@ -441,7 +463,7 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_backward_input(StdTensor<po
 // ----------------------------------------------------------------------------
 //  GRAD-WEIGHT
 // ----------------------------------------------------------------------------
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void transposed_convolution2d_gradient_thread(StdTensor<posit<nbits, es>> const& input,
                                               StdTensor<posit<nbits, es>> const& delta,
                                               StdTensor<posit<nbits, es>>& dweight,
@@ -488,7 +510,7 @@ void transposed_convolution2d_gradient_thread(StdTensor<posit<nbits, es>> const&
 					delta_base += delta_batch_stride;
 				}
 
-				convert(q.to_value(), dweight[n++]);
+				dweight[n++] = to_posit(q);
 
 				if(n == n_end)
 					return;
@@ -499,7 +521,7 @@ void transposed_convolution2d_gradient_thread(StdTensor<posit<nbits, es>> const&
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> transposed_convolution2d_gradient(StdTensor<posit<nbits, es>> const& input,
                                                               StdTensor<posit<nbits, es>> const& delta,
                                                               size_t const kernel,
@@ -515,6 +537,17 @@ StdTensor<posit<nbits, es>> transposed_convolution2d_gradient(StdTensor<posit<nb
 	size_t const in_w  = input.shape()[3];
 	size_t const out_h = delta.shape()[2];
 	size_t const out_w = delta.shape()[3];
+
+	// The gradient of the same weight in a convolution that takes delta back to the input
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if((w == nullptr || !w->initialized) && !input.empty() && !delta.empty()) {
+			vectorized::Convolution const shape{input.shape()[0], out_channels, out_h, out_w, in_channels, in_h, in_w,
+			                                    kernel, kernel, stride, padding, dilation};
+			StdTensor<posit<nbits, es>> dweight({in_channels, out_channels, kernel, kernel});
+			vectorized::convolution_gradient<nbits, es>(shape, delta.data(), input.data(), dweight.data());
+			return dweight;
+		}
+	}
 
 	bool const owns = (w == nullptr);
 	if(owns)

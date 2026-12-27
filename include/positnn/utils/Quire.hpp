@@ -1,57 +1,66 @@
 #ifndef QUIRE_HPP
 #define QUIRE_HPP
 
-#include <iostream>
-
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
+
+// Namespaces
+using namespace sw::universal;
 
 // old standard
 // using carry guard size = nbits-1
 #if QUIRE_MODE==1
 
-template <size_t nbits, size_t es>
-using Quire = sw::unum::quire<nbits, es, nbits-2>;
+template <unsigned nbits, unsigned es>
+using Quire = sw::universal::quire<sw::universal::posit<nbits, es>, nbits-2>;
 
 // new standard
 // using carry guard size = 31
 #elif QUIRE_MODE==2
 
-template <size_t nbits, size_t es>
-using Quire = sw::unum::quire<nbits, es, 30>;
+template <unsigned nbits, unsigned es>
+using Quire = sw::universal::quire<sw::universal::posit<nbits, es>, 30>;
 
 // not using quires
 #else
 
-template<size_t nbits, size_t es>
-using Quire = sw::unum::posit<nbits, es>;
+template<unsigned nbits, unsigned es>
+using Quire = sw::universal::posit<nbits, es>;
 
 #endif /* QUIRE_MODE */
 
 // Not using quires
 #if !defined(QUIRE_MODE) || QUIRE_MODE==0
 
-template<size_t nbits, size_t es>
+template<unsigned nbits, unsigned es>
 inline posit<nbits, es> Quire_add(const posit<nbits, es>& lhs, const posit<nbits, es>& rhs) {
 	return lhs+rhs;
 }
 
-template<size_t nbits, size_t es>
+template<unsigned nbits, unsigned es>
 inline posit<nbits, es> Quire_mul(const posit<nbits, es>& lhs, const posit<nbits, es>& rhs) {
 	return lhs*rhs;
+}
+
+// Result of a sum
+template<unsigned nbits, unsigned es>
+inline posit<nbits, es> to_posit(const posit<nbits, es>& sum) {
+	return sum;
 }
 
 // Using quires
 #else
 
-template<size_t nbits, size_t es>
-inline value<nbits - es + 2> Quire_add(const posit<nbits, es>& lhs, const posit<nbits, es>& rhs) {
-	return quire_add(lhs, rhs);
+// The exact product of two posits
+template<unsigned nbits, unsigned es>
+inline auto Quire_mul(const posit<nbits, es>& lhs, const posit<nbits, es>& rhs) {
+	return quire_mul(lhs, rhs);
 }
 
-template<size_t nbits, size_t es>
-inline value<2 * (nbits - 2 - es)> Quire_mul(const posit<nbits, es>& lhs, const posit<nbits, es>& rhs) {
-	return quire_mul(lhs, rhs);
+// The only rounding of a sum
+template<unsigned nbits, unsigned es, unsigned capacity, typename LimbType>
+inline posit<nbits, es> to_posit(const quire<posit<nbits, es>, capacity, LimbType>& sum) {
+	return quire_resolve(sum);
 }
 
 #endif /* QUIRE_MODE */

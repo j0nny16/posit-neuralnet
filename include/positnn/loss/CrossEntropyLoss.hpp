@@ -1,13 +1,17 @@
 #ifndef CROSSENTROPYLOSS_HPP
 #define CROSSENTROPYLOSS_HPP
 
+// General headers
+#include <algorithm>
+
 // Custom headers
 #include "Loss.hpp"
 #include "../tensor/StdTensor.hpp"
+#include "../utils/functions_2020.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <class ForwardT, class BackwardT=ForwardT, class TargetT=unsigned short int, typename lossT=float>
 class cross_entropy_loss : public Loss<BackwardT, lossT>{
@@ -32,18 +36,18 @@ public:
 
 			q.clear();
 			for(size_t k=0; k<sample_size; k++) {
-				ForwardT const exp_x_max_forward = exp(output[j+k] - max);
+				ForwardT const exp_x_max_forward = functions_2020::exp(output[j+k] - max);
 				q += exp_x_max_forward;
 
 				// Copy to be used in backward
 				exp_x_max[j+k] = exp_x_max_forward;
 			}
-			convert(q.to_value(), sum_forward);
+			sum_forward = to_posit(q);
 
 			// Copy to be used in backward
 			sum[i] = sum_forward;
 
-			ForwardT const log_softmax = output[j+target[i]] - max - log(sum_forward);
+			ForwardT const log_softmax = output[j+target[i]] - max - functions_2020::log(sum_forward);
 
 			this->loss -= lossT( log_softmax );
 		}
@@ -99,7 +103,7 @@ public:
 		for(size_t i=0, j=0; i<batch_size; i++, j+=sample_size){
 			// Calculate softmax and subtract 1 to the target class
 			const size_t index = target[i];
-			BackwardT den = sum[i].reciprocate();
+			BackwardT den = sum[i].reciprocal();
 
 			for(size_t k=0; k<sample_size; k++) {
 				if(k==index) {
@@ -115,19 +119,17 @@ public:
 
 		// This has the best results (fam)
 		StdTensor<BackwardT> dloss(exp_x_max.shape());
-		value<2 * (BackwardT::nbits + 3 - BackwardT::es)> result;
 
 		for(size_t i=0, j=0; i<batch_size; i++, j+=sample_size){
 			// Calculate softmax and subtract 1 to the target class
 			const size_t index = target[i];
 			BackwardT sub(-sum[i]);
 			//BackwardT den(1/sum[i]);
-			BackwardT den = sum[i].reciprocate();
+			BackwardT den = sum[i].reciprocal();
 
 			for(size_t k=0; k<sample_size; k++) {
 				if(k==index) {
-					result = fam_corrected(exp_x_max[j+k], sub, den);
-					convert(result, dloss[j+k]);
+					dloss[j+k] = fam_corrected(exp_x_max[j+k], sub, den);
 				}
 				else {
 					dloss[j+k] = exp_x_max[j+k]/sum[i];
@@ -151,7 +153,7 @@ public:
 						dloss[j+k].setzero();
 					}
 					else {
-						BackwardT den = sum[i].reciprocate();
+						BackwardT den = sum[i].reciprocal();
 						result = fma(exp_x_max[j+k], den, pMinusOne);
 						convert(result, dloss[j+k]);
 					}

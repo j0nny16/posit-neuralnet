@@ -4,7 +4,7 @@
 // General headers
 #include <iostream>
 #include <cstdlib>
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 
 // Custom headers
 #include "../layer/Parameter.hpp"
@@ -13,7 +13,7 @@
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <class T1, class T2>
 class SGDMixed {

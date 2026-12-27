@@ -1,0 +1,10 @@
+// For programs written for the posit library of 2020, as those of the thesis: its header and its namespace, with the current library.
+//   -I include/compatibility -I include -I <fastposit>/include/sw, and C++20
+#ifndef POSITNN_COMPATIBILITY_POSIT
+#define POSITNN_COMPATIBILITY_POSIT
+
+#include <universal/number/posit/posit.hpp>
+
+namespace sw { namespace unum = universal; }
+
+#endif /* POSITNN_COMPATIBILITY_POSIT */

@@ -11,7 +11,7 @@
 #include "../tensor/StdTensor.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 template <typename T>
 class Optimizer {
@@ -31,7 +31,7 @@ public:
 		return;
 	}
 
-#ifndef USING_LL_THREADS
+#if !defined(USING_LL_THREADS) || POSITNN_VECTORIZED
 
 	void step(double loss_scale=1.0) {
 		for(size_t i=0, size=_parameters.size(); i<size; i++) {

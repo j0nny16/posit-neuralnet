@@ -11,19 +11,83 @@
 #ifdef USING_LL_THREADS
 #include <thread>
 #endif /* USING_LL_THREADS */
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
+#include "products.hpp"
 #include "StdTensor.hpp"
 #include "Window.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
+
+// The output of a convolution with the vector code of the posit library, if there is any for this posit. It needs
+// no window. Returns false if the output has to be computed otherwise, such as with a window of the caller
+template <unsigned nbits, unsigned es>
+bool convolution2d_vectorized(	StdTensor<posit<nbits, es>> const& input,
+								StdTensor<posit<nbits, es>> const& weight,
+								StdTensor<posit<nbits, es>> const& bias,
+								size_t const stride, size_t const padding,
+								size_t const dilation_input, size_t const dilation_kernel,
+								Window const* w, StdTensor<posit<nbits, es>>& output	) {
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if(dilation_input!=1 || (w!=NULL && w->initialized) || input.empty() || weight.empty())
+			return false;
+
+		std::vector<size_t> const& x = input.shape();
+		std::vector<size_t> const& k = weight.shape();
+		size_t const height = dilation_kernel*(k[2]-1) + 1, width = dilation_kernel*(k[3]-1) + 1;
+		if(x[1]!=k[1] || x[2]+2*padding<height || x[3]+2*padding<width || (!bias.empty() && bias.size()!=k[0]))
+			return false;
+
+		vectorized::Convolution const shape{
+			x[0], x[1], x[2], x[3],
+			k[0], (x[2]+2*padding-height)/stride + 1, (x[3]+2*padding-width)/stride + 1,
+			k[2], k[3], stride, padding, dilation_kernel
+		};
+		output = StdTensor<posit<nbits, es>>({shape.batch, shape.out_channels, shape.out_h, shape.out_w});
+		vectorized::convolution<nbits, es>(shape, input.data(), weight.data(), (bias.empty()) ? NULL : bias.data(), output.data());
+		return true;
+	}
+
+	return false;
+}
+
+// The same for the gradient of the weight
+template <unsigned nbits, unsigned es>
+bool convolution2d_gradient_vectorized(	StdTensor<posit<nbits, es>> const& input,
+										StdTensor<posit<nbits, es>> const& delta,
+										size_t const stride, size_t const padding, size_t const dilation,
+										Window const* w, StdTensor<posit<nbits, es>>& dweight	) {
+
+	if constexpr(vectorized::has_products<nbits, es>) {
+		if((w!=NULL && w->initialized) || input.empty() || delta.empty())
+			return false;
+
+		std::vector<size_t> const& x = input.shape();
+		std::vector<size_t> const& d = delta.shape();
+		size_t const height = stride*(d[2]-1) + 1, width = stride*(d[3]-1) + 1;
+		if(x[0]!=d[0] || x[2]+2*padding<height || x[3]+2*padding<width)
+			return false;
+
+		vectorized::Convolution const shape{
+			x[0], x[1], x[2], x[3],
+			d[1], d[2], d[3],
+			(x[2]+2*padding-height)/dilation + 1, (x[3]+2*padding-width)/dilation + 1, stride, padding, dilation
+		};
+		dweight = StdTensor<posit<nbits, es>>({shape.out_channels, shape.in_channels, shape.kernel_h, shape.kernel_w});
+		vectorized::convolution_gradient<nbits, es>(shape, input.data(), delta.data(), dweight.data());
+		return true;
+	}
+
+	return false;
+}
 
 // Algorithm for a convolution
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void do_convolution(StdTensor<posit<nbits, es>> const& input,
 					StdTensor<posit<nbits, es>> const& kernel,
 					Quire<nbits, es>& output, Window const& w,
@@ -50,7 +114,7 @@ void do_convolution(StdTensor<posit<nbits, es>> const& input,
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 							StdTensor<posit<nbits, es>> const& weight,
 							StdTensor<posit<nbits, es>> const& bias,
@@ -113,7 +177,7 @@ void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), output[output_channel+idx]);
+				output[output_channel+idx] = to_posit(q);
 			}
 				
 			weight_out_channel += weight_out_channel_stride;
@@ -125,7 +189,7 @@ void convolution2d_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& input,
 											StdTensor<posit<nbits, es>> const& weight,
 											StdTensor<posit<nbits, es>> const& bias,
@@ -138,6 +202,10 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
 	
+	StdTensor<posit<nbits, es>> result;
+	if(convolution2d_vectorized<nbits, es>(input, weight, bias, stride, padding, dilation_input, dilation_kernel, w, result))
+		return result;
+
 	// Get windows
 	bool empty = (w==NULL);
 
@@ -212,7 +280,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& input,
 											StdTensor<posit<nbits, es>> const& weight,
 											StdTensor<posit<nbits, es>> const& bias,
@@ -224,6 +292,10 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 	
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
+
+	StdTensor<posit<nbits, es>> result;
+	if(convolution2d_vectorized<nbits, es>(input, weight, bias, stride, padding, dilation_input, dilation_kernel, w, result))
+		return result;
 
 	bool empty = (w==NULL);
 
@@ -292,7 +364,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), output[output_channel+idx]);
+				output[output_channel+idx] = to_posit(q);
 			}
 				
 			weight_out_channel += weight_out_channel_stride;
@@ -313,7 +385,7 @@ StdTensor<posit<nbits, es>> convolution2d(	StdTensor<posit<nbits, es>> const& in
 
 #ifdef USING_LL_THREADS
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 									StdTensor<posit<nbits, es>> const& delta,
 									StdTensor<posit<nbits, es>>& dweight,
@@ -393,7 +465,7 @@ void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 				//std::cout << "out channel: " << i << "\t in channel: " << j << "\t idx: " << idx << "\t n: " << n << std::endl;
 
 				// Convert result from Quire to posit
-				convert(q.to_value(), dweight[n++]);
+				dweight[n++] = to_posit(q);
 				//getchar();
 
 				if(n == n_end)
@@ -410,7 +482,7 @@ void convolution2d_gradient_thread(	StdTensor<posit<nbits, es>> const& input,
 	}
 }
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d_gradient(
 												StdTensor<posit<nbits, es>> const& input,
 												StdTensor<posit<nbits, es>> const& delta,
@@ -422,6 +494,10 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
 	
+	StdTensor<posit<nbits, es>> result;
+	if(convolution2d_gradient_vectorized<nbits, es>(input, delta, stride, padding, dilation, w, result))
+		return result;
+
 	bool empty = (w==NULL);
 
 	if(empty)
@@ -480,7 +556,7 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 
 #else
 
-template <size_t nbits, size_t es>
+template <unsigned nbits, unsigned es>
 StdTensor<posit<nbits, es>> convolution2d_gradient(
 												StdTensor<posit<nbits, es>> const& input,
 												StdTensor<posit<nbits, es>> const& delta,
@@ -492,6 +568,10 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 	// TODO: throw error if kernel and input have different in_channels
 	// TODO: check other errors
 	
+	StdTensor<posit<nbits, es>> result;
+	if(convolution2d_gradient_vectorized<nbits, es>(input, delta, stride, padding, dilation, w, result))
+		return result;
+
 	bool empty = (w==NULL);
 
 	if(empty)
@@ -553,7 +633,7 @@ StdTensor<posit<nbits, es>> convolution2d_gradient(
 				}
 				
 				// Convert result from Quire to posit
-				convert(q.to_value(), dweight[n++]);
+				dweight[n++] = to_posit(q);
 			}
 				
 			input_channel += input_channel_stride;
@@ -626,7 +706,7 @@ StdTensor<T> rotate_weight(StdTensor<T> const& input) {
 	return output;
 }
 
-void rotate_window(	std::vector<size_t> const& input_shape,
+inline void rotate_window(	std::vector<size_t> const& input_shape,
 					std::vector<size_t> const& weight_shape,
 					size_t const stride, size_t const  padding, size_t const dilation,
 					Window& w) {

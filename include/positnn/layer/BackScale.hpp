@@ -2,7 +2,7 @@
 #define BACKSCALE_HPP
 
 // General headers
-#include <universal/posit/posit>
+#include <universal/number/posit/posit.hpp>
 #include <vector>
 
 // Custom headers
@@ -10,10 +10,11 @@
 #include "../layer/Parameter.hpp"
 #include "../tensor/StdTensor.hpp"
 #include "../tensor/stats.hpp"
+#include "../utils/functions_2020.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
-using namespace sw::unum;
+using namespace sw::universal;
 
 enum class BackScaleMode {Loss, LogLoss, MultiLog, Mix, Before, After, Half};
 
@@ -179,7 +180,7 @@ private:
 			if(running_std[i].iszero())
 				s.push_back(pZero);
 			else
-				s.push_back(log10(running_std[i]));
+				s.push_back(functions_2020::log10(running_std[i]));
 		}
 
 		//std::cout << "s: " << s << std::endl;
@@ -205,7 +206,7 @@ private:
 		scale[0] = 1;
 		FactorsT const pTen(10);
 		for(size_t i=1; i<nlayers; i++) {
-			scale[i] = pow(pTen, c[i]);
+			scale[i] = functions_2020::pow(pTen, c[i]);
 		}
 
 		return;
@@ -231,7 +232,7 @@ private:
 			sum += Quire_mul(FactorsT(n[i]), FactorsT(running_std[i]));
 		}
 
-		convert(sum.to_value(), aux);
+		aux = to_posit(sum);
 		if(aux.iszero())
 			aux = 1;
 		else
@@ -252,19 +253,19 @@ private:
 			sum_n += n[i];
 
 			if(running_std[i].ispos() && !running_std[i].iszero()) {
-				FactorsT log_std = log10(running_std[i]);
+				FactorsT log_std = functions_2020::log10(running_std[i]);
 				sum += Quire_mul(FactorsT(n[i]), log_std);
 			}
 		}
 
 		FactorsT aux;
-		convert(sum.to_value(), aux);
+		aux = to_posit(sum);
 
 		if(aux.iszero())
 			aux = 1;
 		else {
 			aux /= sum_n;
-			aux = pow(FactorsT(10), aux);
+			aux = functions_2020::pow(FactorsT(10), aux);
 		}
 
 		BackwardT const pOne(1);
@@ -295,13 +296,13 @@ private:
 				sum_n += n[j];
 
 				if(running_std[j].ispos() && !running_std[j].iszero()) {
-					FactorsT log_std = log10(running_std[j]);
+					FactorsT log_std = functions_2020::log10(running_std[j]);
 					sum += Quire_mul(FactorsT(n[j]), log_std);
 				}
 			}
 
 			FactorsT factor;
-			convert(sum.to_value(), factor);
+			factor = to_posit(sum);
 
 			if(factor.iszero()) {
 				factor = 1;
@@ -312,7 +313,7 @@ private:
 				factor -= log_acc_factor;
 				log_acc_factor += factor;
 
-				factor = pow(pTen, factor);
+				factor = functions_2020::pow(pTen, factor);
 			}
 
 			// Fill scale factors from current to next
@@ -341,7 +342,7 @@ private:
 			if(running_std[i].iszero())
 				s.push_back(pZero);
 			else
-				s.push_back(log10(running_std[i]));
+				s.push_back(functions_2020::log10(running_std[i]));
 		}
 
 		//std::cout << "s: " << s << std::endl;
@@ -363,7 +364,7 @@ private:
 		scale[0] = 1;
 		FactorsT const pTen(10);
 		for(size_t i=1; i<nlayers; i++) {
-			scale[i] = pow(pTen, c[i]);
+			scale[i] = functions_2020::pow(pTen, c[i]);
 		}
 
 		return;
@@ -383,7 +384,7 @@ private:
 			if(running_std[i].iszero())
 				s.push_back(pZero);
 			else
-				s.push_back(log10(running_std[i]));
+				s.push_back(functions_2020::log10(running_std[i]));
 		}
 
 		//std::cout << "s: " << s << std::endl;
@@ -405,7 +406,7 @@ private:
 		scale[0] = 1;
 		FactorsT const pTen(10);
 		for(size_t i=1; i<nlayers; i++) {
-			scale[i] = pow(pTen, c[i]);
+			scale[i] = functions_2020::pow(pTen, c[i]);
 		}
 
 		return;
