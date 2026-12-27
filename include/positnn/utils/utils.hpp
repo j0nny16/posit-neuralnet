@@ -135,6 +135,9 @@ void read_vector_posit(std::istream& in, std::vector<Posit>& vec) {
 
 template <unsigned nbits, unsigned es>
 inline posit<nbits, es> sigmoid_approx(posit<nbits, es> p) {
+	if(p.isnar())		// the shift would make 0 of it
+		return p;
+
 	p.setbits((p.encoding() ^ (1ull << (nbits-1))) >> 2);
 	return p;
 }

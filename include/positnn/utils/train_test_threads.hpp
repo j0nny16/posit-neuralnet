@@ -8,6 +8,7 @@
 #endif /* HL_THREADS */
 
 // General headers
+#include <algorithm>
 #include <numeric>
 #include <thread>
 #include <universal/number/posit/posit.hpp>
@@ -104,12 +105,25 @@ void forward_backward(	Model<T>& model,
 	return;
 }
 
+// Adds the exact product of a gradient and a number of samples. The number may need more digits than a small
+// posit has, its powers of 2 do not
+template <typename Sum, unsigned nbits, unsigned es>
+inline void add_samples(Sum& q, posit<nbits, es> const& gradient, size_t samples) {
+	for(double power=1; samples>0; samples>>=1, power*=2){
+		if(samples & 1)
+			q += Quire_mul(gradient, posit<nbits, es>(power));
+	}
+}
+
+// batch_size: see sum_gradients
 template <unsigned nbits, unsigned es>
 void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters,
-						std::vector<std::vector<StdTensor<posit<nbits, es>>>>& gradients,
-						size_t const elem_begin, size_t const nelem){
+						std::vector<std::vector<StdTensor<posit<nbits, es>>>> const& gradients,
+						size_t const elem_begin, size_t const nelem, size_t const batch_size=0){
 	
 	size_t const ngradients = gradients.size();
+	size_t const worker_samples = batch_size / ngradients;
+	size_t const overloaded_workers = batch_size % ngradients;
 
 	size_t n = elem_begin;
 	size_t counter = 0;
@@ -119,17 +133,22 @@ void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters
 	for(size_t i=0, size=model_parameters.size(); i<size && counter<nelem; i++){
 		size_t parameter_size = model_parameters[i].gradient.size();
 
-		while(n<parameter_size){
+		while(n<parameter_size && counter<nelem){
 			q.clear();
 
-			for(std::vector<StdTensor<posit<nbits, es>>>& worker_gradients : gradients){
-				q += worker_gradients[i][n];
+			// Every gradient is a mean over the samples of its worker
+			for(size_t t=0; t<ngradients; t++){
+				if(overloaded_workers == 0)
+					q += gradients[t][i][n];
+				else
+					add_samples(q, gradients[t][i][n], (t < overloaded_workers) ? worker_samples+1 : worker_samples);
 			}
 
 			aux = to_posit(q);
-			aux /= ngradients;
+			aux /= (overloaded_workers == 0) ? ngradients : batch_size;
 
-			model_parameters[i].gradient[n] = aux;
+			// Like the layers, which add to the gradient until zero_grad()
+			model_parameters[i].gradient[n] += aux;
 			
 			n++;
 			counter++;
@@ -141,20 +160,21 @@ void gradient_worker(	std::vector<Parameter<posit<nbits, es>>>& model_parameters
 	return;
 }
 
+// Adds the mean over the batch to the gradients of the model, from those that forward_backward() returned. With the
+// number of samples of the batch, workers that had one sample more than others count accordingly. Without it, all
+// count the same, which is right if HL_THREADS divides the batch
 template <unsigned nbits, unsigned es>
 void sum_gradients(	std::vector<Parameter<posit<nbits, es>>>& model_parameters,
-					std::vector<std::vector<StdTensor<posit<nbits, es>>>>& gradients	){
+					std::vector<std::vector<StdTensor<posit<nbits, es>>>> const& gradients,
+					size_t const batch_size=0	){
 
 	// Total number of elements to sum of parameters
-	size_t const nelem = std::accumulate(model_parameters.begin(), model_parameters.end(), 0,
+	size_t const nelem = std::accumulate(model_parameters.begin(), model_parameters.end(), size_t(0),
 		[](size_t sum, Parameter<posit<nbits, es>> const& parameter){ return sum + parameter.gradient.size(); });
 
-	for(size_t i=0, size=model_parameters.size(); i<size; i++){
-		for(auto worker_gradients : gradients){
-			model_parameters[i].gradient += worker_gradients[i];
-		}
-	}
-	
+	if(nelem==0 || gradients.empty())
+		return;
+
 	// Gradient threads
 	size_t const gradient_workers = (HL_THREADS<nelem) ? HL_THREADS : nelem;
 	std::vector<std::thread> workers_threads;
@@ -172,8 +192,8 @@ void sum_gradients(	std::vector<Parameter<posit<nbits, es>>>& model_parameters,
 								worker_nelem+1 : worker_nelem;
 
 		workers_threads.push_back(std::thread(gradient_worker<nbits, es>,
-										std::ref(model_parameters), std::ref(gradients),
-										elem_begin, nelem));
+										std::ref(model_parameters), std::cref(gradients),
+										elem_begin, nelem, batch_size));
 
 		elem_begin += nelem;
 	}
@@ -214,10 +234,10 @@ void forward_worker(	Model<T>& master_model,
 	auto local_pred = output.template argmax<Target>(1);
 	
 	// Move to pred Tensor
-	std::vector<Target> from = local_pred.vector();
-	std::vector<Target> to = pred.vector();
+	std::vector<Target> const& from = local_pred.vector();
+	std::vector<Target>& to = pred.vector();
 	size_t offset = batch_begin * pred.strides()[0];
-	std::move(from.begin(), from.end(), to.begin()+offset);
+	std::copy(from.begin(), from.end(), to.begin()+offset);
 }
 
 template <typename Loss, typename T, template<typename> class Model, typename Target>
