@@ -52,12 +52,27 @@ public:
 	}
 
 	StdTensor<Posit> backward(StdTensor<Posit>& w_delta) {
-	//TODO: BACKWARD IS INCORRECT. SHOULD USE JACOBIAN INSTEAD OF HADAMARD PRODUCT
-		StdTensor<Posit> deltaN = derivative();
-		deltaN *= w_delta;
+		// Every output depends on all inputs of its sample: delta - softmax * (sum of the deltas)
+		const size_t batch_size = exp_x_max.shape()[0];
+		const size_t sample_size = exp_x_max.shape()[1];
+
+		StdTensor<Posit> deltaN(w_delta);
+		Quire<Posit::nbits, Posit::es> q;
+
+		for(size_t i=0, j=0; i<batch_size; i++, j+=sample_size) {
+			q.clear();
+			for(size_t k=0; k<sample_size; k++)
+				q += w_delta[j+k];
+			Posit const sum_delta = to_posit(q);
+
+			for(size_t k=0; k<sample_size; k++)
+				deltaN[j+k] -= exp_x_max[j+k] / sum_exp[i] * sum_delta;
+		}
+
 		return deltaN;
 	}
 
+	// Only the diagonal: the derivative of each output with respect to the input at the same place
 	StdTensor<Posit> derivative() const {
 		const size_t batch_size = exp_x_max.shape()[0];
 		const size_t sample_size = exp_x_max.shape()[1];

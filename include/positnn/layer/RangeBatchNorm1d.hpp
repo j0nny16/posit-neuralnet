@@ -71,9 +71,11 @@ public:
 			}
 		}
 		else {
+			// The running scale is one already, not a range
 			x -= running_mean;
-			// calculate scale and normalize
-			normalize(x, running_scale);
+			for(size_t i=0; i<num_features; i++)
+				scale[i] = running_scale[i].iszero() ? eps : running_scale[i];
+			x /= scale;
 		}
 
 		//scale and shift
@@ -175,8 +177,8 @@ public:
 
 		// Calculate range
 		for(size_t i=0, j=0; i<num_features; i++, j+=batch_size){
-			max[i] = *std::max_element(begin+j, begin+j+num_features);
-			min[i] = *std::min_element(begin+j, begin+j+num_features);
+			max[i] = *std::max_element(begin+j, begin+j+batch_size);
+			min[i] = *std::min_element(begin+j, begin+j+batch_size);
 			range[i] = max[i] - min[i];
 		}
 
