@@ -65,7 +65,7 @@ public:
 			}
 
 			if(_options.momentum != 0){
-				if(_options.first){
+				if(_velocities.size() == i){	// the first step
 					_velocities.push_back(dweight);
 				}
 				else{
@@ -97,14 +97,12 @@ public:
 			fused(dweight, p.weight, p.weight, -_options.learning_rate);
 		}
 
-		_options.first = false;
-
 		copy_parameters(_parameters_optimizer, _parameters_model);
 
 		return;
 	}
 
-	SGDOptions<T2> options() {
+	SGDOptions<T2>& options() {
 		return _options;
 	}
 

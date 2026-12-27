@@ -15,7 +15,7 @@ public:
 
 	nll_loss(StdTensor<T>& output, StdTensor<targetT>& _target, Reduction reduction=Reduction::Mean) :
 		output_shape(output.shape()),
-		target(target)
+		target(_target)
 	{
 		// TODO: protect if target is not integer
 		size_t const rows = output_shape[0];
