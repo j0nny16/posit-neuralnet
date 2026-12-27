@@ -32,9 +32,8 @@
 //      dgamma[c] = sum(delta * x_norm)
 //      dx = gamma[c] / (M*stddev[c]) * (M*delta - dbeta[c] - x_norm*dgamma[c])
 //
-//  The parameter gradients are not divided by the batch size, matching Conv2d
-//  in this repository: the mean reduction is applied once, in the loss. PyTorch
-//  does the same, the 1/N already being part of delta for an averaged loss.
+//  The gradients of the parameters are divided by the batch size N, as in all layers here: the layers take
+//  the mean, not the losses. With POSITNN_CONV2D_GRADIENT_SUM they are sums, as those of Conv2d.
 // ============================================================================
 
 // General headers
@@ -153,8 +152,8 @@ public:
 
 		size_t const M = batch * spatial;
 
-		// Channel sums: sum(delta) and sum(delta*x_norm). These are exactly the
-		// gradients of beta and gamma, so they are computed once and then reused
+		// Channel sums: sum(delta) and sum(delta*x_norm). These are the gradients of
+		// beta and gamma before the mean, so they are computed once and then reused
 		// for the input gradient.
 		StdTensor<BackwardT> sum_delta(num_features);
 		StdTensor<BackwardT> sum_delta_xnorm(num_features);
@@ -361,9 +360,19 @@ private:
 
 	void accumulate_gradients(StdTensor<BackwardT> const& sum_delta,
 							  StdTensor<BackwardT> const& sum_delta_xnorm) {
+#ifdef POSITNN_CONV2D_GRADIENT_SUM
+		size_t constexpr samples = 1;
+#else
+		size_t const samples = batch;
+#endif
 		for(size_t c=0; c<num_features; c++) {
-			beta_gradient[c]  += OptimizerT(sum_delta[c]);
-			gamma_gradient[c] += OptimizerT(sum_delta_xnorm[c]);
+			OptimizerT beta_c(sum_delta[c]), gamma_c(sum_delta_xnorm[c]);
+			if(samples > 1) {
+				beta_c /= samples;
+				gamma_c /= samples;
+			}
+			beta_gradient[c]  += beta_c;
+			gamma_gradient[c] += gamma_c;
 		}
 	}
 

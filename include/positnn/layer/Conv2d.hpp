@@ -106,7 +106,7 @@ public:
 
 		// If there are many samples
 		if(input.dim()>1 && input.shape()[0]>1){
-#ifndef POSITNN_CONV2D_GRADIENT_SUM		// defined: the sum over the batch, as in the version of July 2026
+#ifndef POSITNN_CONV2D_GRADIENT_SUM		// defined: the sum over the batch, as before August 2026. Also in TransposedConv2d and BatchNorm2d
 			temp_weight_gradient /= input.shape()[0];
 #endif
 

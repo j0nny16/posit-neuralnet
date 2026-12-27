@@ -41,6 +41,21 @@
 // Namespaces
 using namespace sw::universal;
 
+// The gradient of the mean over all elements. The layers divide by the batch size, so what is left is the number of outputs of
+// a sample. With POSITNN_CONV2D_GRADIENT_SUM, the convolutions do not, and the loss divides by both, as in PyTorch
+template <typename T>
+inline void bce_mean(StdTensor<T>& dloss, Reduction const reduction) {
+	if(reduction != Reduction::Mean || dloss.size() == 0)
+		return;
+#ifdef POSITNN_CONV2D_GRADIENT_SUM
+	dloss /= T(dloss.size());
+#else
+	size_t const outputs = dloss.size() / dloss.shape()[0];
+	if(outputs > 1)
+		dloss /= T(outputs);
+#endif
+}
+
 // ---------------------------------------------------------------------------
 //  nn.BCELoss -- input are probabilities p in [0,1]
 // ---------------------------------------------------------------------------
@@ -95,8 +110,7 @@ public:
 			dloss[i] = BackwardT( (p[i] - t[i]) / denom );
 		}
 
-		if(m_reduction == Reduction::Mean && m_size > 0)
-			dloss /= BackwardT(m_size);
+		bce_mean(dloss, m_reduction);
 
 		return dloss;
 	}
@@ -160,8 +174,7 @@ public:
 		for(size_t i=0, size=dloss.size(); i<size; i++)
 			dloss[i] = BackwardT(sigma[i] - t[i]);
 
-		if(m_reduction == Reduction::Mean && m_size > 0)
-			dloss /= BackwardT(m_size);
+		bce_mean(dloss, m_reduction);
 
 		return dloss;
 	}

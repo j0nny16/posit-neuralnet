@@ -91,6 +91,14 @@ public:
 			temp_bias_gradient = sum_last2(delta);
 		}
 
+		// The mean over the batch, as in Conv2d and Linear
+#ifndef POSITNN_CONV2D_GRADIENT_SUM
+		if(input.dim() > 1 && input.shape()[0] > 1){
+			temp_weight_gradient /= input.shape()[0];
+			temp_bias_gradient /= input.shape()[0];
+		}
+#endif
+
 		weight_gradient += temp_weight_gradient;
 		bias_gradient   += temp_bias_gradient;
 
