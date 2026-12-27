@@ -77,6 +77,27 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
   - `set_parallel_threads(n)` changes the number of threads while a program runs, up to `LL_THREADS`
   - `vectorized::accelerator<nbits, es>` hands the products and convolutions of a type to other code, for example for a graphics card
 
+### Emulated formats: MX, NVFP4 and posits with block scales
+
+`#include <positnn/rounded/layers.hpp>` after `<positnn/positnn>` adds versions of `Linear`, `Conv2d`, `TransposedConv2d`, `MaxPool2d`, `Dropout`, `Sigmoid` and
+`Adam` for `float`. They compute in `float32` and round the operands of products and convolutions to other formats: those of OCP MX, NVFP4, and
+posits of up to 8 bits with or without scales. A network that is a template over its types takes them without changes. What is rounded
+is set before the network is made:
+
+```cpp
+auto scheme = std::make_shared<rounded::Scheme>();
+scheme->weight = rounded::parse_format("nvfp4");
+scheme->activation = rounded::parse_format("mxfp8");
+scheme->gradient = rounded::parse_format("posit8_1t");
+rounded::current_scheme() = scheme;
+Linear<float> layer(784, 128);
+```
+
+The names of the formats are in [formats.hpp](include/positnn/rounded/formats.hpp), the directions of the blocks in
+[layers.hpp](include/positnn/rounded/layers.hpp). This shows what a format does to the training, not how fast it is. The layers for posits are not affected.
+
+---
+
 ## Usage
 - Copy the CMakeLists.txt inside examples and adapt to your setup, namely, the directories of universal and PositNN
 - Build your project
