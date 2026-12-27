@@ -5,6 +5,16 @@ The posits are emulated with <a href="https://github.com/stillwater-sc/universal
 
 This is being developed for a thesis to obtain a Master of Science Degree in Aerospace Engineering.
 
+This is a fork of <a href="https://github.com/hpc-ulisboa/posit-neuralnet" target="_blank">hpc-ulisboa/posit-neuralnet</a> that computes the same results much faster, with more layers and fixes:
+
+| Branch or tag | What it is |
+|---|---|
+| branch `main` | the current version: all fixes, all layers, fast |
+| branch `thesis` | fast as well, but with the results of the version that a bachelor's thesis used in July 2026, including its errors |
+| tag `thesis-submission` | that version itself |
+| tag `thesis-gan` | the first layers for GANs, shortly after |
+| tag `reference-original` | the layers of `main` before the acceleration, to compare with |
+
 ---
 
 ## Table of Contents
@@ -35,9 +45,8 @@ Folder "examples" includes: example of CMakeLists.txt for a project, an example 
 
 ### Requirements
 
-- The accelerated fork (branch `fast-posit`) of <a href="https://github.com/stillwater-sc/universal" target="_blank">stillwater-sc/universal</a>. It adds the header `universal/number/posit/batch.hpp`, the operations on arrays of posits, which this branch uses
+- <a href="https://github.com/j0nny16/fastposit" target="_blank">fastposit</a>, the accelerated posits of <a href="https://github.com/stillwater-sc/universal" target="_blank">stillwater-sc/universal</a>. It adds the header `universal/number/posit/batch.hpp`, the operations on arrays of posits, which PositNN uses
 - <a href="https://pytorch.org/get-started/locally/" target="_blank">PyTorch for C++ (LibTorch)</a>
-- <a href="https://github.com/hpc-ulisboa/posit-neuralnet" target="_blank">PositNN (this library)</a>
 - cmake >= v3.12
 - gcc >= v10 or clang >= v12, for C++20
 - glibc >= v2.17
@@ -46,10 +55,11 @@ Folder "examples" includes: example of CMakeLists.txt for a project, an example 
 
 - Clone this repository
 ```shell
-$ git clone https://github.com/hpc-ulisboa/posit-neuralnet.git
+$ git clone https://github.com/j0nny16/posit-neuralnet.git
+$ git clone https://github.com/j0nny16/fastposit.git posit-neuralnet/include/universal
 ```
 
-- Put the posit library inside the include folder as `include/universal`, or name its folder when you configure a project
+- The posit library is expected in `include/universal`. If it is elsewhere, name its folder when you configure a project
 ```shell
 $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
 ```
@@ -64,10 +74,10 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
 
 ## Features
 - Use any posit configuration
-- Activation functions: ReLU, Sigmoid, Tanh
-- Layers: Batch Normalization, Convolution, Dropout, Linear (Fully-Connected), Pooling (average and max)
-- Loss functions: Cross-Entropy, Mean Squared Error
-- Optimizer: SGD
+- Activation functions: ReLU, LeakyReLU, Sigmoid, Tanh
+- Layers: Batch Normalization (1d and 2d), Convolution, Transposed Convolution, Dropout, Linear (Fully-Connected), Pooling (average and max)
+- Loss functions: Cross-Entropy, Binary Cross-Entropy (also with logits), Mean Squared Error
+- Optimizers: SGD, Adam, with optional loss scaling
 - Tensor class: StdTensor
 - Parallelization: multithreading with std::thread
 - Fast by default, with the results of the loops with quires, bit for bit:

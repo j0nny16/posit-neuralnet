@@ -2,6 +2,7 @@
 
 build/
 include/libtorch/
+include/universal/
 
 *.o
 *.swp
