@@ -5,6 +5,26 @@ The posits are emulated with <a href="https://github.com/stillwater-sc/universal
 
 This is being developed for a thesis to obtain a Master of Science Degree in Aerospace Engineering.
 
+## This branch: fast, with the results of a bachelor's thesis
+
+The branch `thesis` computes what the version of July 2026 computed that a bachelor's thesis used (tag `thesis-submission`), bit for bit, but with the
+[fastposit](https://github.com/j0nny16/fastposit) library and vector code. It gets no fixes: use the branch [`main`](https://github.com/j0nny16/posit-neuralnet) unless you want to repeat these results.
+
+What `main` does differently, and this branch keeps:
+
+| Part | Here |
+|---|---|
+| `Tanh` | from two exponentials: loses small arguments, NaR for large ones |
+| `exp`, `log` in the activations and losses | through a `double` (`utils/functions_2020.hpp`): an overflow is NaR, not the largest posit |
+| `Conv2d`, `TransposedConv2d` | other first weights, and those of `Conv2d` do not reach the optimizer in mixed precision; gradients are sums over the batch, not means |
+| `Conv2d::backward` | wrong shape for some inputs that are not square |
+| `mse_loss` | the gradient is divided by the number of elements |
+| `Adam` | no error for a beta that rounds to 1; loss scaling multiplies with the rounded reciprocal |
+| `RangeBatchNorm1d`, `LogSoftmax::backward`, `nll_loss`, `SGDMixed`, `HL_THREADS` > 1 | with their errors |
+
+New are only `Dropout::seed()`, for runs that can be repeated, and `include/compatibility`: with it, the programs of the thesis compile without changes.
+Undefined behavior of the old version, such as reading beyond an array, is not reproduced.
+
 ---
 
 ## Table of Contents
@@ -35,24 +55,28 @@ Folder "examples" includes: example of CMakeLists.txt for a project, an example 
 
 ### Requirements
 
-- <a href="https://github.com/gonced8/universal" target="_blank">Fork from stillwater-sc/universal: gonced8/universal</a>
+- <a href="https://github.com/j0nny16/fastposit" target="_blank">fastposit</a>, the accelerated posits of <a href="https://github.com/stillwater-sc/universal" target="_blank">stillwater-sc/universal</a>
 - <a href="https://pytorch.org/get-started/locally/" target="_blank">PyTorch for C++ (LibTorch)</a>
-- <a href="https://github.com/hpc-ulisboa/posit-neuralnet" target="_blank">PositNN (this library)</a>
-- cmake >= v3
-- gcc >= v5
+- cmake >= v3.12
+- gcc >= v10 or clang >= v12, for C++20
 - glibc >= v2.17
 
 ### Setup
 
 - Clone this repository
 ```shell
-git clone https://github.com/hpc-ulisboa/posit-neuralnet.git
+git clone --branch thesis https://github.com/j0nny16/posit-neuralnet.git
 ```
 
-- Clone gonced8/universal repository inside include folder
+- Clone fastposit inside the include folder
 ```shell
 cd posit-neuralnet/include
-git clone https://github.com/gonced8/universal.git
+git clone https://github.com/j0nny16/fastposit.git universal
+```
+
+- Compile as C++20 with these include folders. The first is only for programs written for the old library, which include `<universal/posit/posit>` or use `sw::unum`
+```shell
+-I include/compatibility -I include -I include/universal/include/sw
 ```
 
 - Download appropriate PyTorch for C++ (LibTorch) and unzip also inside include folder
