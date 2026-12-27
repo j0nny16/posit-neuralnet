@@ -24,25 +24,10 @@ public:
 				y[i] = tanh_approx(x[i]);
 			}
 			else {
-				// Case split instead of (e^x - e^-x)/(e^x + e^-x): for large |x| one
-				// of the two calls evaluates exp() at a large positive argument. That
-				// was NaR with the library of 2020, as in Sigmoid.hpp, and is maxpos
-				// today, so that the plain form would still be maxpos/maxpos.
-				//
-				//   x >= 0:  tanh(x) = (1 - e^-2x) / (1 + e^-2x)
-				//   x <  0:  tanh(x) = (e^2x - 1) / (e^2x + 1)
-				//
-				// The argument of exp() is now always <= 0, so it can only underflow
-				// and the result saturates at +-1 as it should.
-				ForwardT const two(2);
-				if(x[i].isneg()) {
-					ForwardT const e = exp(two*x[i]);
-					y[i] = (e - ForwardT(1)) / (e + ForwardT(1));
-				}
-				else {
-					ForwardT const e = exp(-two*x[i]);
-					y[i] = (ForwardT(1) - e) / (ForwardT(1) + e);
-				}
+				// The nearest posit to tanh(x), from the library. The formula (1 - e^-2x) / (1 + e^-2x), which was
+				// here before, loses it for small x: e^-2x rounds to a posit next to 1 or to 1 itself, and the
+				// subtraction leaves nothing but this rounding. tanh(1/64) was 0 with posit<8,2>.
+				y[i] = tanh(x[i]);
 			}
 		}
 
