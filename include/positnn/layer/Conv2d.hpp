@@ -140,6 +140,10 @@ public:
 #endif
 		}
 
+		this->observe(delta);
+		this->observe(temp_weight_gradient);
+		this->observe(temp_bias_gradient);
+
 		weight_gradient += temp_weight_gradient;
 		bias_gradient += temp_bias_gradient;
 

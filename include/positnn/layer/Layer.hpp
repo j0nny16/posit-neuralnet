@@ -7,6 +7,7 @@
 // Custom headers
 #include "init.hpp"
 #include "Parameter.hpp"
+#include "../tensor/GradientCounts.hpp"
 #include "../tensor/MixedTensor.hpp"
 #include "../tensor/StdTensor.hpp"
 
@@ -91,11 +92,26 @@ public:
 			layer->scale_tensors(on);
 	}
 
+	// Layers with weights add the gradients they get and those of their weights to counts, until this is called with nullptr.
+	// For LossScaler. Does not change any result
+	void observe_gradients(GradientCounts* const counts) {
+		observer = counts;
+		for(Layer<Posit>* layer : modules)
+			layer->observe_gradients(counts);
+	}
+
 protected:
+	template <typename T>
+	void observe(StdTensor<T> const& gradient) {
+		if(observer != nullptr)
+			observer->add(gradient);
+	}
+
 	std::vector<Parameter<Posit>> _parameters;
 	std::vector<Layer<Posit>*> modules;
 	bool training = false;
 	bool scaling = false;
+	GradientCounts* observer = nullptr;
 };
 
 #endif /* LAYER_HPP */

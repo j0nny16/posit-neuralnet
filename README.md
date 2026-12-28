@@ -105,6 +105,21 @@ A tensor stands for its elements times 2<sup>`exponent()`</sup>. `Linear`, `Conv
 of 16 bits (32 for types with more than 8), take the scale from these, and round to the type of the network. `ReLU`, `LeakyReLU`, `Dropout` and the pooling layers keep the exponent,
 `Sigmoid` and `Tanh` remove it. Batch normalization, `LogSoftmax` and the losses do not know scales and throw if they get one. See [scale.hpp](include/positnn/tensor/scale.hpp).
 
+### Dynamic loss scaling
+
+`CenteredLossScaler` multiplies the loss by a power of two that follows the gradients during training. The usual rule for floats waits for infinity or NaN, which posits never reach:
+they stay at their largest number. This one counts in every tenth step how large the gradients are. It takes the scale that brings most of them to where posits are precise, among
+those that leave less than 0.1 % at the largest number.
+
+```cpp
+CenteredLossScaler<B> scaler;         // B: the type of the backward pass
+scaler.backward(loss, net);           // instead of loss.backward(net)
+optimizer.step(scaler.scale());       // divides the gradients by the scale again
+scaler.update();
+```
+
+For a rule of your own, derive from `LossScaler` and write `next()`, which gets the counts and returns the exponent of the new scale. See [LossScaler.hpp](include/positnn/optimizer/LossScaler.hpp).
+
 ### Emulated formats: MX, NVFP4 and posits with block scales
 
 `#include <positnn/rounded/layers.hpp>` after `<positnn/positnn>` adds versions of `Linear`, `Conv2d`, `TransposedConv2d`, `MaxPool2d`, `Dropout`, `Sigmoid` and

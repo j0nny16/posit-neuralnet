@@ -37,6 +37,7 @@
 #include "optimizer/SGD.hpp"
 #include "optimizer/SGDMixed.hpp"
 #include "optimizer/Adam.hpp"
+#include "optimizer/LossScaler.hpp"
 
 // Tensor (StdTensor) and operations
 #include "tensor/averagepool.hpp"
@@ -46,6 +47,7 @@
 #include "tensor/matrix.hpp"
 #include "tensor/maximumpool.hpp"
 #include "tensor/MixedTensor.hpp"
+#include "tensor/GradientCounts.hpp"
 #include "tensor/scale.hpp"
 #include "tensor/stats.hpp"
 #include "tensor/StdTensor.hpp"

@@ -20,9 +20,7 @@ public:
 	void backward(Model& model, double loss_scale=1.0) {
 		StdTensor<BackwardT> dloss = derivative();
 
-		if (loss_scale != 1.0) {
-			dloss *= BackwardT(loss_scale);
-		}
+		multiply(dloss, loss_scale);
 
 		model.backward(dloss);
 
@@ -35,9 +33,7 @@ public:
 	void backward_scaled(Model& model, double loss_scale=1.0) {
 		StdTensor<BackwardT> dloss = derivative();
 
-		if (loss_scale != 1.0) {
-			dloss *= BackwardT(loss_scale);
-		}
+		multiply(dloss, loss_scale);
 
 		model.backward(scale::scaled<ModelT>(dloss));
 	}
@@ -56,6 +52,18 @@ public:
 	}
 
 protected:
+	// A narrow posit may not hold the scale itself: posit<8,1> would make 2^12 of 2^16, while the optimizer divides by 2^16
+	static void multiply(StdTensor<BackwardT>& dloss, double const loss_scale) {
+		if (loss_scale == 1.0)
+			return;
+		BackwardT const factor(loss_scale);
+		if (double(factor) == loss_scale)
+			dloss *= factor;
+		else
+			for (size_t i=0; i<dloss.size(); i++)
+				dloss[i] = BackwardT(double(dloss[i]) * loss_scale);
+	}
+
 	lossT loss=0;
 };
 
