@@ -358,11 +358,10 @@ private:
 template <>
 class Dropout<float> : public Layer<float> {
 public:
-	Dropout(float const _p=0.5) : p(_p), distribution(_p) { }
+	Dropout(float const _p=0.5) : p(_p) { }
 
-	void seed(std::default_random_engine::result_type const value) {
+	void seed(std::minstd_rand0::result_type const value) {
 		generator.seed(value);
-		distribution.reset();
 	}
 
 	StdTensor<float> forward(StdTensor<float> const& x) {
@@ -370,7 +369,7 @@ public:
 			return x;
 		zero.resize(x.size());
 		for(unsigned char& z : zero)
-			z = distribution(generator);
+			z = dropped(generator, p);
 		return dropout(x);
 	}
 
@@ -389,8 +388,7 @@ private:
 	}
 
 	float p;
-	std::default_random_engine generator;
-	std::bernoulli_distribution distribution;
+	std::minstd_rand0 generator;
 	std::vector<unsigned char> zero;
 };
 

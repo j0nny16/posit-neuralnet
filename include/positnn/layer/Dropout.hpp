@@ -6,6 +6,7 @@
 #include <universal/number/posit/posit.hpp>
 
 // Custom headers
+#include "dropped.hpp"
 #include "Layer.hpp"
 #include "../tensor/StdTensor.hpp"
 #include "../utils/parallel.hpp"
@@ -17,23 +18,21 @@ template <typename OptimizerT>
 class Dropout : public Layer<OptimizerT> {
 public:
 	Dropout(float _p=0.5) :
-		p(_p),
-		distribution(_p)
+		p(_p)
 	{
 		generator.seed(std::chrono::system_clock::now().time_since_epoch().count());
 	}
 
 	// The same zeros in every run. Without it they depend on the time
-	void seed(std::default_random_engine::result_type const value) {
+	void seed(std::minstd_rand0::result_type const value) {
 		generator.seed(value);
-		distribution.reset();
 	}
 
 	template <typename T>
 	StdTensor<T> forward(StdTensor<T>& x) {
 		if(Layer<OptimizerT>::training) {
 			zero.resize(x.size());
-			std::generate(zero.begin(), zero.end(), [&]{ return distribution(generator); });
+			std::generate(zero.begin(), zero.end(), [&]{ return dropped(generator, p); });
 
 			return dropout(x);
 		}
@@ -72,8 +71,7 @@ private:
 	}
 
 	float p;
-	std::default_random_engine generator;
-	std::bernoulli_distribution distribution;
+	std::minstd_rand0 generator;
 	std::vector<bool> zero;
 };
 
