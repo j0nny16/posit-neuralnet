@@ -3,6 +3,7 @@
 
 // General headers
 #include <algorithm>
+#include <stdexcept>
 
 // Custom headers
 #include "Loss.hpp"
@@ -22,6 +23,8 @@ public:
 		sum(output.shape()[0]),
 		target(_target)
 	{
+		if(output.exponent() != 0)
+			throw std::invalid_argument("[cross_entropy_loss] needs an output without a scale: scale::plain<T>(output)");
 		// TODO: protect if target is not integer
 		const size_t batch_size = output.shape()[0];
 		const size_t sample_size = output.shape()[1];

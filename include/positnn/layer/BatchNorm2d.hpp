@@ -85,6 +85,8 @@ public:
 	//  Forward
 	// -----------------------------------------------------------------------
 	StdTensor<ForwardT> forward(StdTensor<ForwardT> const& x) {
+		if(x.exponent() != 0)
+			throw std::invalid_argument("[BatchNorm2d] does not know scales of tensors (scale.hpp)");
 		if(x.dim() != 4)
 			throw std::invalid_argument("BatchNorm2d expects a 4D tensor [N,C,H,W]");
 		if(x.shape()[1] != num_features)

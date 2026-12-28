@@ -6,6 +6,7 @@
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../tensor/scale.hpp"
 #include "../utils/utils.hpp"
 
 // Namespaces
@@ -17,6 +18,9 @@ public:
 	Sigmoid() { }
 
 	StdTensor<ForwardT> forward(StdTensor<ForwardT> const& x, bool approximate=true) {
+		if(x.exponent() != 0)
+			return forward(scale::plain<ForwardT>(x), approximate);
+
 		StdTensor<ForwardT> y(x.shape());
 
 		for(size_t i=0, size=x.size(); i<size; i++) {

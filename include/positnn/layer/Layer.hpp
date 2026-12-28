@@ -83,10 +83,19 @@ public:
 			layer->eval();
 	}
 
+	// One scale for every tensor of weights, activations and gradients (scale.hpp), in this layer and all layers in it. Changes
+	// the results. Call it before training or after changing the weights
+	virtual void scale_tensors(bool const on=true) {
+		scaling = on;
+		for(Layer<Posit>* layer : modules)
+			layer->scale_tensors(on);
+	}
+
 protected:
 	std::vector<Parameter<Posit>> _parameters;
 	std::vector<Layer<Posit>*> modules;
 	bool training = false;
+	bool scaling = false;
 };
 
 #endif /* LAYER_HPP */

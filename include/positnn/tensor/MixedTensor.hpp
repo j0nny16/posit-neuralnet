@@ -6,6 +6,7 @@
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../tensor/scale.hpp"
 
 class TensorUpdater {
 public:
@@ -54,11 +55,27 @@ public:
 	}
 
 	void update() override {
+		if (scaling) {
+			if (new_forward)
+				*forward = scale::scaled<ForwardT>(optimizer);
+
+			if (new_backward)
+				*backward = scale::scaled<BackwardT>(optimizer);
+
+			return;
+		}
+
 		if (new_forward)
 			*forward = optimizer;
 
 		if (new_backward)
 			*backward = optimizer;
+	}
+
+	// Whether the copies for forward and backward get a scale. The one of the optimizer never has one
+	void scale_tensors(bool const on) {
+		scaling = on;
+		update();
 	}
 
 	StdTensor<OptimizerT>& get_optimizer() { return optimizer; }
@@ -71,6 +88,7 @@ private:
 	StdTensor<BackwardT>* backward;
 	bool new_forward;
 	bool new_backward;
+	bool scaling = false;
 };
 
 #endif /* MIXEDTENSOR_HPP */

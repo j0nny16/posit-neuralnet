@@ -2,6 +2,7 @@
 #define LOGSOFTMAX_HPP
 
 // General headers
+#include <stdexcept>
 #include <universal/number/posit/posit.hpp>
 
 // Custom headers
@@ -17,6 +18,9 @@ public:
 	LogSoftmax() { }
 
 	StdTensor<Posit> forward(StdTensor<Posit>& x) {
+		if(x.exponent() != 0)
+			throw std::invalid_argument("[LogSoftmax] does not know scales of tensors (scale.hpp)");
+
 		//TODO: protect for tensors with dim!=2
 		const size_t batch_size = x.shape()[0];
 		const size_t sample_size = x.shape()[1];

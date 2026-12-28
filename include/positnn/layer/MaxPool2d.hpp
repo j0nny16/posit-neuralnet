@@ -25,11 +25,15 @@ public:
 
 	StdTensor<ForwardT> forward(StdTensor<ForwardT> const& x) {
 		input_shape = x.shape();
-		return maximumpool2d(x, kernel_size, stride, padding, &max_idx, &w);
+		StdTensor<ForwardT> y = maximumpool2d(x, kernel_size, stride, padding, &max_idx, &w);
+		y.set_exponent(x.exponent());
+		return y;
 	}
 
 	StdTensor<BackwardT> backward(StdTensor<BackwardT> const& deltaN) {
-		return maximumpool2d_backward(deltaN, input_shape, kernel_size, stride, max_idx);
+		StdTensor<BackwardT> y = maximumpool2d_backward(deltaN, input_shape, kernel_size, stride, max_idx);
+		y.set_exponent(deltaN.exponent());
+		return y;
 	}
 
 private:

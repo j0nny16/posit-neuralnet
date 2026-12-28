@@ -46,6 +46,7 @@
 #include "tensor/matrix.hpp"
 #include "tensor/maximumpool.hpp"
 #include "tensor/MixedTensor.hpp"
+#include "tensor/scale.hpp"
 #include "tensor/stats.hpp"
 #include "tensor/StdTensor.hpp"
 #include "tensor/Window.hpp"

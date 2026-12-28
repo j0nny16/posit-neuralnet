@@ -1,6 +1,9 @@
 #ifndef MSELoss_HPP
 #define MSELoss_HPP
 
+// General headers
+#include <stdexcept>
+
 // Custom headers
 #include "Loss.hpp"
 #include "../tensor/StdTensor.hpp"
@@ -16,6 +19,8 @@ public:
 	mse_loss(StdTensor<ForwardT> const& output, StdTensor<ForwardT> const& target, Reduction reduction=Reduction::Mean) :
 		error(output.shape())
 	{
+		if(output.exponent() != 0)
+			throw std::invalid_argument("[mse_loss] needs an output without a scale: scale::plain<T>(output)");
 		size_t const size = output.size();
 
 		if(size != target.size())

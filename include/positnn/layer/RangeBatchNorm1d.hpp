@@ -2,6 +2,7 @@
 #define RANGEBATCHNORM1D_HPP
 
 // General headers
+#include <stdexcept>
 #include <universal/number/posit/posit.hpp>
 
 // Custom headers
@@ -49,6 +50,8 @@ public:
 	}
 
 	StdTensor<Posit> forward(StdTensor<Posit> x) {
+		if(x.exponent() != 0)
+			throw std::invalid_argument("[RangeBatchNorm1d] does not know scales of tensors (scale.hpp)");
 		size_t const batch_size = x.shape()[0];
 
 		C_1 = sqrt(2*log(Posit(batch_size)));

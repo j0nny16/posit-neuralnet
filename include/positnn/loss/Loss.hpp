@@ -3,6 +3,7 @@
 
 // Custom headers
 #include "../tensor/StdTensor.hpp"
+#include "../tensor/scale.hpp"
 
 // Namespaces
 using namespace sw::universal;
@@ -26,6 +27,19 @@ public:
 		model.backward(dloss);
 
 		return;
+	}
+
+	// The same for a model after scale_tensors(): the derivative gets a scale of its own before it is rounded to the type
+	// ModelT that the model takes. BackwardT should be wider than ModelT then
+	template <typename ModelT, typename Model>
+	void backward_scaled(Model& model, double loss_scale=1.0) {
+		StdTensor<BackwardT> dloss = derivative();
+
+		if (loss_scale != 1.0) {
+			dloss *= BackwardT(loss_scale);
+		}
+
+		model.backward(scale::scaled<ModelT>(dloss));
 	}
 
 	virtual StdTensor<BackwardT> derivative(){

@@ -54,8 +54,17 @@ public:
 		bias.update();
 	}
 
+	void scale_tensors(bool const on=true) override {
+		Layer<OptimizerT>::scale_tensors(on);
+		weight.scale_tensors(on);
+		bias.scale_tensors(on);
+	}
+
 	template <typename T>
 	StdTensor<ForwardT> forward(StdTensor<T> const& x) {
+		if(this->scaling)
+			return forward_scaled(scale::normalized<ForwardT>(x));
+
 		input = x;
 		saved_input_shape = input.shape();
 		return convolution2d<ForwardT::nbits, ForwardT::es>(x, weight.get_forward(), bias.get_forward(), stride, padding, 1, dilation, &w1);
@@ -63,7 +72,14 @@ public:
 
 	template <typename T>
 	StdTensor<BackwardT> backward(StdTensor<T> const& delta) {
-		gradient(delta);
+		// With scales the gradient may come from a wider type without one, for example from Sigmoid
+		StdTensor<BackwardT> rounded;
+		if(this->scaling) {
+			rounded = scale::normalized<BackwardT>(delta);
+			gradient(rounded);
+		}
+		else
+			gradient(delta);
 
 		// The gradient w.r.t. the input of a convolution is a transposed convolution
 		// of delta with the same weight, so no manual weight rotation is needed.
@@ -87,6 +103,9 @@ public:
 		size_t const output_padding_h = op_for(delta.shape()[2], saved_input_shape[2]);
 		size_t const output_padding_w = op_for(delta.shape()[3], saved_input_shape[3]);
 
+		if(this->scaling)
+			return backward_scaled(rounded, output_padding_h, output_padding_w);
+
 		return transposed_convolution2d<BackwardT::nbits, BackwardT::es>(
 			delta, weight.get_backward(), StdTensor<BackwardT>(),
 			stride, padding, output_padding_h, output_padding_w, dilation, &w3
@@ -94,6 +113,11 @@ public:
 	}
 
 	void gradient(StdTensor<GradientT> const& delta) {
+		if(this->scaling) {
+			gradient_scaled(delta);
+			return;
+		}
+
 		// Fix: when the forward floor division is not exact (e.g. kernel 3, stride 2),
 		// convolution2d_gradient returns a kernel gradient that is larger than the
 		// kernel (4x4 instead of 3x3). Since operator+= works on the flat index, that
@@ -123,6 +147,43 @@ public:
 	}
 
 private:
+	// The same with a scale for every tensor, see scale.hpp
+	StdTensor<ForwardT> forward_scaled(StdTensor<ForwardT> const& x) {
+		using W = scale::Wide<ForwardT>;
+		StdTensor<ForwardT> const& w = weight.get_forward();
+		int const exponent = x.exponent() + w.exponent();
+		input = x;
+		saved_input_shape = input.shape();
+		StdTensor<W> y = convolution2d<W::nbits, W::es>(scale::wide(x), scale::wide(w), scale::with_exponent<W>(bias.get_forward(), exponent), stride, padding, 1, dilation, &w1);
+		y.set_exponent(exponent);
+		return scale::scaled<ForwardT>(y);
+	}
+
+	StdTensor<BackwardT> backward_scaled(StdTensor<BackwardT> const& delta, size_t const output_padding_h, size_t const output_padding_w) {
+		using W = scale::Wide<BackwardT>;
+		StdTensor<BackwardT> const& w = weight.get_backward();
+		StdTensor<W> y = transposed_convolution2d<W::nbits, W::es>(scale::wide(delta), scale::wide(w), StdTensor<W>(), stride, padding, output_padding_h, output_padding_w, dilation, &w3);
+		y.set_exponent(delta.exponent() + w.exponent());
+		return scale::scaled<BackwardT>(y);
+	}
+
+	void gradient_scaled(StdTensor<GradientT> const& delta) {
+		using W = scale::Wide<GradientT>;
+		StdTensor<W> const d = scale::wide(delta);
+		StdTensor<W> w = crop_weight_gradient(convolution2d_gradient(scale::wide(input), d, stride, padding, dilation, &w2), kernel_size, kernel_size);
+		StdTensor<W> b = (input.dim()>1 && input.shape()[0]>1) ? sum_first(sum_last2(d)) : sum_last2(d);
+		w.set_exponent(delta.exponent() + input.exponent());
+		b.set_exponent(delta.exponent());
+
+		if(input.dim()>1 && input.shape()[0]>1) {
+			w /= input.shape()[0];
+			b /= input.shape()[0];
+		}
+
+		weight_gradient += scale::plain<OptimizerT>(scale::scaled<GradientT>(w));
+		bias_gradient += scale::plain<OptimizerT>(scale::scaled<GradientT>(b));
+	}
+
 	size_t in_channels;
 	size_t out_channels;
 	size_t kernel_size;

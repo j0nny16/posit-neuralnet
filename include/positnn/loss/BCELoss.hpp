@@ -70,6 +70,8 @@ public:
 	{
 		if(output.size() != target.size())
 			throw std::invalid_argument("bce_loss: vectors size differ");
+		if(output.exponent() != 0)
+			throw std::invalid_argument("[bce_loss] needs an output without a scale: scale::plain<T>(output)");
 
 		double acc = 0.0;
 
@@ -136,6 +138,8 @@ public:
 	{
 		if(output.size() != target.size())
 			throw std::invalid_argument("bce_with_logits_loss: vectors size differ");
+		if(output.exponent() != 0)
+			throw std::invalid_argument("[bce_with_logits_loss] needs an output without a scale: scale::plain<T>(output)");
 
 		double acc = 0.0;
 		ForwardT const one(1);

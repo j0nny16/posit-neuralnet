@@ -49,6 +49,8 @@ public:
 	}
 
 	StdTensor<Posit> forward(StdTensor<Posit>& x) {
+		if(x.exponent() != 0)
+			throw std::invalid_argument("[BatchNorm1d] does not know scales of tensors (scale.hpp)");
 		StdTensor<Posit> y;
 
 		if(Layer<Posit>::training || !track_running_stats) {

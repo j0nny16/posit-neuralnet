@@ -9,6 +9,7 @@
 #include <functional>
 #include <iostream>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 // Custom headers
@@ -74,6 +75,7 @@ public:
 		m_size = rhs.size();
 		m_shape = rhs.shape();
 		m_strides = rhs.strides();
+		m_exponent = rhs.exponent();
 
 		m_data = arrays::zeros<T>(m_size);
 		arrays::convert(m_size, rhs.data(), m_data.data());
@@ -132,6 +134,15 @@ public:
 		return m_strides;
 	}
 
+	// The tensor stands for its elements times 2^exponent, see scale.hpp. 0 unless layers are told to scale
+	int exponent() const {
+		return m_exponent;
+	}
+
+	void set_exponent(int const exponent) {
+		m_exponent = exponent;
+	}
+
 	// Get dimension
 	size_t dim() const {
 		return m_dim;
@@ -188,6 +199,7 @@ public:
 	// Set tensor to zero
 	void clear() {
 		std::fill(m_data.begin(), m_data.end(), T(0));
+		m_exponent = 0;
 
 		return;
 	}
@@ -216,6 +228,7 @@ public:
 
 		StdTensor<T> output(new_shape);
 		output.vector() = std::vector<T>(m_data.begin()+begin*stride, m_data.begin()+end*stride);
+		output.set_exponent(m_exponent);
 
 		return output;
 	}
@@ -257,6 +270,7 @@ public:
 	// Assignment of arithmetic operators
 	// Addition operator
 	StdTensor<T>& operator+= (const StdTensor<T>& other){
+		require_exponent(other.exponent());
 		arrays::update<arrays::Add>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
@@ -269,6 +283,7 @@ public:
 
 	template <class Scalar>
 	StdTensor<T>& operator+= (const Scalar& other){
+		require_exponent(0);
 		arrays::binary_value<arrays::Add>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
@@ -276,6 +291,7 @@ public:
 
 	// Subtraction operator
 	StdTensor<T>& operator-= (const StdTensor<T>& other){
+		require_exponent(other.exponent());
 		arrays::update<arrays::Subtract>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
 
 		return *this;
@@ -283,6 +299,7 @@ public:
 
 	template <typename Scalar>
 	StdTensor<T>& operator-= (const Scalar& other){
+		require_exponent(0);
 		arrays::binary_value<arrays::Subtract>(m_size, m_data.data(), T(other), m_data.data());
 
 		return *this;
@@ -291,6 +308,7 @@ public:
 	// Multiplication operator
 	StdTensor<T>& operator*= (const StdTensor<T>& other){
 		arrays::update<arrays::Multiply>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
+		m_exponent += other.exponent();
 
 		return *this;
 	}
@@ -305,6 +323,7 @@ public:
 	// Division operator
 	StdTensor<T>& operator/= (const StdTensor<T>& other){
 		arrays::update<arrays::Divide>(m_size, m_data.data(), other.size(), other.data());	// TODO: WARN THAT B IS REPEATED
+		m_exponent -= other.exponent();
 
 		return *this;
 	}	
@@ -437,6 +456,11 @@ public:
 	}	
 
 private:
+	void require_exponent(int const exponent) const {
+		if(m_exponent != exponent)
+			throw std::invalid_argument("StdTensor: the exponents of the operands are different, see scale.hpp");
+	}
+
 	void compute_strides() {
 		m_strides.resize(m_dim);
 		m_strides[m_dim - 1] = 1;
@@ -451,6 +475,7 @@ private:
 	std::vector<size_t> m_shape;
 	std::vector<size_t> m_strides;
 	std::vector<T> m_data;
+	int m_exponent = 0;
 	
 //public:
 	//std::vector<T> m_data;

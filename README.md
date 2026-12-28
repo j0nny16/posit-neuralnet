@@ -78,6 +78,7 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
 - Layers: Batch Normalization (1d and 2d), Convolution, Transposed Convolution, Dropout, Linear (Fully-Connected), Pooling (average and max)
 - Loss functions: Cross-Entropy, Binary Cross-Entropy (also with logits), Mean Squared Error
 - Optimizers: SGD, Adam, with optional loss scaling
+- Optional: one scale for every tensor of weights, activations and gradients, see below
 - Tensor class: StdTensor
 - Parallelization: multithreading with std::thread
 - Fast by default, with the results of the loops with quires, bit for bit:
@@ -87,6 +88,22 @@ $ cmake .. -DUNIVERSAL_DIR="/path/to/universal"
   - `POSITNN_CONV2D_GRADIENT_SUM` leaves the gradients of `Conv2d`, `TransposedConv2d` and `BatchNorm2d` as sums over the batch. All layers take the mean otherwise
   - `set_parallel_threads(n)` changes the number of threads while a program runs, up to `LL_THREADS`
   - `vectorized::accelerator<nbits, es>` hands the products and convolutions of a type to other code, for example for a graphics card
+
+### One scale for every tensor
+
+Posits are most precise near 1, and those of 8 bits or less have little range. `scale_tensors()` gives every tensor of weights, activations and
+gradients a power of two of its own that brings its numbers there. It is off by default, and then every result is the same as without this feature.
+
+```cpp
+net.scale_tensors();                                          // before training, and again after setting weights by hand
+StdTensor<O> const output = scale::plain<O>(net.forward(x));  // without a scale, in a wider posit
+cross_entropy_loss<O, O> loss(output, target);
+loss.backward_scaled<B>(net);                                 // B: the type of the backward pass
+```
+
+A tensor stands for its elements times 2<sup>`exponent()`</sup>. `Linear`, `Conv2d` and `TransposedConv2d` add up their products exactly, round them to a posit
+of 16 bits (32 for types with more than 8), take the scale from these, and round to the type of the network. `ReLU`, `LeakyReLU`, `Dropout` and the pooling layers keep the exponent,
+`Sigmoid` and `Tanh` remove it. Batch normalization, `LogSoftmax` and the losses do not know scales and throw if they get one. See [scale.hpp](include/positnn/tensor/scale.hpp).
 
 ### Emulated formats: MX, NVFP4 and posits with block scales
 
