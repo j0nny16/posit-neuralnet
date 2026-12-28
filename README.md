@@ -109,7 +109,7 @@ of 16 bits (32 for types with more than 8), take the scale from these, and round
 
 `#include <positnn/rounded/layers.hpp>` after `<positnn/positnn>` adds versions of `Linear`, `Conv2d`, `TransposedConv2d`, `MaxPool2d`, `Dropout`, `Sigmoid` and
 `Adam` for `float`. They compute in `float32` and round the operands of products and convolutions to other formats: those of OCP MX, NVFP4, and
-posits of up to 8 bits with or without scales. A network that is a template over its types takes them without changes. What is rounded
+posits of up to 16 bits, also with a bounded regime (b-posits), with or without scales, and any format of your own (`rounded::add_format`). A network that is a template over its types takes them without changes. What is rounded
 is set before the network is made:
 
 ```cpp

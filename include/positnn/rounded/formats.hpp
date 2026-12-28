@@ -2,7 +2,7 @@
 #define ROUNDED_FORMATS_HPP
 
 // Rounds arrays of floats to narrow formats and back: the formats of OCP MX, NVFP4 of NVIDIA, and posits of up to
-// 8 bits, all of them with or without a scale for every block. This is an emulation: it shows what a format does to a
+// 16 bits, all of them with or without a scale for every block. This is an emulation: it shows what a format does to a
 // network, not how fast it is. Everything goes through the same code, so that only the formats differ.
 //
 // Names of formats (see parse_format):
@@ -16,13 +16,17 @@
 //   posit8_1t                  ... with one scale for the tensor, a power of two: the root of the mean square becomes about 0.6
 //   posit4_0m  posit4_0m1      ... with scales like MX: the largest number of a block lands in [2^1, 2^2)
 //   posit4_0n  posit4_0n2      ... with scales like NVFP4: the largest number of a block becomes 2
-//   ...z                       ... and tiny numbers may round to 0, which posits never do otherwise
+//   ...z                       ... and tiny numbers may round to 0, which posits never do otherwise. Up to 8 bits
+//   bposit16_2  bposit16_2t    a posit whose regime has at most 6 bits, see bounded.hpp, with the same scales
+//   bposit8_2r3                ... at most 3 bits
+// Any other format: add_format(name, bits, function that rounds one float), then its name works like those above
 
 // General headers
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -31,6 +35,7 @@
 
 // Custom headers
 #include "../utils/parallel.hpp"
+#include "bounded.hpp"
 
 namespace rounded {
 
@@ -148,7 +153,8 @@ enum class Scale {
 
 struct Format {
 	std::string name = "float32";
-	std::shared_ptr<Elements const> elements;		// none: not rounded
+	std::shared_ptr<Elements const> elements;
+	std::function<float(float)> rounding;			// instead of elements, for formats that are too long for a table
 	int bits = 32;
 	Scale scale = Scale::none;
 	size_t block = 32;
@@ -156,7 +162,7 @@ struct Format {
 	float too_large = INFINITY;						// power: from here on the scale is doubled
 	float target = 1;								// fraction: what the largest number of a block becomes. tensor: the root of the mean square
 
-	bool exact() const { return elements==nullptr; }
+	bool exact() const { return elements==nullptr && !rounding; }
 };
 
 inline Elements const& scales_e4m3() {
@@ -164,8 +170,22 @@ inline Elements const& scales_e4m3() {
 	return e;
 }
 
-inline Format parse_format(std::string const& name) {
+inline std::map<std::string, Format>& known_formats() {
 	static std::map<std::string, Format> known;
+	return known;
+}
+
+// rounding: gets finite numbers, and may be called by several threads
+inline void add_format(std::string const& name, int const bits, std::function<float(float)> rounding) {
+	Format f;
+	f.name = name;
+	f.bits = bits;
+	f.rounding = std::move(rounding);
+	known_formats()[name] = f;
+}
+
+inline Format parse_format(std::string const& name) {
+	auto& known = known_formats();
 	auto const found = known.find(name);
 	if(found!=known.end())
 		return found->second;
@@ -200,14 +220,26 @@ inline Format parse_format(std::string const& name) {
 	else if(name=="mxfp4")   floats(2, 1, 6, Scale::power, 32);
 	else if(name=="nvfp4")   floats(2, 1, 6, Scale::fraction, 16);
 	else {
-		int nbits = 0, es = 0, used = 0;
-		if(std::sscanf(name.c_str(), "posit%d_%d%n", &nbits, &es, &used)!=2 || nbits<3 || nbits>8 || es<0 || es>3)
+		bool const bounded = name[0]=='b';
+		int nbits = 0, es = 0, used = 0, longest = 6;
+		if(std::sscanf(name.c_str()+bounded, "posit%d_%d%n", &nbits, &es, &used)!=2 || nbits<3 || nbits>16 || es<0 || es>(bounded ? 5 : 3))
 			throw std::invalid_argument("There is no format " + name);
-		std::string rest = name.substr(size_t(used));
+		std::string rest = name.substr(size_t(used)+bounded);
+		if(bounded && rest.size()>1 && rest[0]=='r') {
+			longest = rest[1]-'0';
+			rest.erase(0, 2);
+		}
+		if(bounded && (longest<2 || longest>nbits-2 || longest>9))
+			throw std::invalid_argument("There is no format " + name);
 		bool const zero = !rest.empty() && rest.back()=='z';
 		if(zero)
 			rest.pop_back();
-		f.elements = std::make_shared<Elements const>(posit_elements(nbits, es, zero));
+		if(!bounded && nbits<=8)
+			f.elements = std::make_shared<Elements const>(posit_elements(nbits, es, zero));
+		else if(zero)
+			throw std::invalid_argument("Only posits of up to 8 bits may round to 0, not " + name);
+		else
+			f.rounding = [p = BoundedPosit(nbits, bounded ? longest : nbits-1, es)](float const x) { return float(p.round(double(x))); };
 		f.bits = nbits;
 		if(!rest.empty()) {
 			char const kind = rest[0];
@@ -265,7 +297,8 @@ inline void round(Format const& f, size_t const outer, size_t const n, size_t co
 			std::copy(x, x+size, y);
 		return;
 	}
-	Elements const& elements = *f.elements;
+	if(key!=0 && f.elements==nullptr)
+		throw std::invalid_argument("[rounded::round] " + f.name + " cannot be rounded at random");
 
 	// What concerns the whole tensor. The sums are cut into fixed parts, so that threads do not matter
 	float whole = 1;
@@ -326,7 +359,9 @@ inline void round(Format const& f, size_t const outer, size_t const n, size_t co
 		float const v = (divide ? x[i]/whole : x[i]) * before;
 		if(v!=v)
 			return float(NAN);
-		return after * ((key==0) ? elements.round(v) : elements.round(v, chance(key<<40, i)));
+		if(f.elements==nullptr)
+			return after * f.rounding(v);
+		return after * ((key==0) ? f.elements->round(v) : f.elements->round(v, chance(key<<40, i)));
 	};
 
 	if(f.scale==Scale::none || f.scale==Scale::tensor) {
