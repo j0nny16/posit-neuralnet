@@ -19,7 +19,8 @@ template <typename OptimizerT, typename ForwardT=OptimizerT, typename BackwardT=
 class Conv2d : public Layer<OptimizerT> {
 // TODO: implement dilation
 public:
-	Conv2d(size_t _in_channels, size_t _out_channels, size_t _kernel_size, size_t _stride=1, size_t _padding=0, size_t _dilation=1) :
+	// bias=false: no bias, as before a batch normalization. The parameters are then the weight alone
+	Conv2d(size_t _in_channels, size_t _out_channels, size_t _kernel_size, size_t _stride=1, size_t _padding=0, size_t _dilation=1, bool const _bias=true) :
 		in_channels(_in_channels),
 		out_channels(_out_channels),
 		kernel_size(_kernel_size),
@@ -27,12 +28,13 @@ public:
 		padding(_padding),
 		dilation(_dilation),
 		weight({out_channels, in_channels, kernel_size, kernel_size}),
-		bias(out_channels),
+		bias(_bias ? out_channels : 0),
 		weight_gradient({out_channels, in_channels, kernel_size, kernel_size}),
-		bias_gradient(out_channels)
+		bias_gradient(_bias ? out_channels : 0)
 	{
 		this->register_parameter(weight, weight_gradient);
-		this->register_parameter(bias, bias_gradient);
+		if(_bias)
+			this->register_parameter(bias, bias_gradient);
 
 		reset_parameters();
 	}
@@ -126,7 +128,8 @@ public:
 		StdTensor<GradientT> temp_weight_gradient =
 			crop_weight_gradient(convolution2d_gradient(input, delta, stride, padding, dilation, &w2),
 								 kernel_size, kernel_size);
-		StdTensor<GradientT> temp_bias_gradient = sum_last2(delta);
+		bool const biased = !bias_gradient.empty();
+		StdTensor<GradientT> temp_bias_gradient = biased ? sum_last2(delta) : StdTensor<GradientT>();
 
 		// If there are many samples
 		if(input.dim()>1 && input.shape()[0]>1){
@@ -134,18 +137,22 @@ public:
 			temp_weight_gradient /= input.shape()[0];
 #endif
 
-			temp_bias_gradient = sum_first(temp_bias_gradient);
+			if(biased) {
+				temp_bias_gradient = sum_first(temp_bias_gradient);
 #ifndef POSITNN_CONV2D_GRADIENT_SUM
-			temp_bias_gradient /= input.shape()[0];
+				temp_bias_gradient /= input.shape()[0];
 #endif
+			}
 		}
 
 		this->observe(delta);
 		this->observe(temp_weight_gradient);
-		this->observe(temp_bias_gradient);
+		if(biased)
+			this->observe(temp_bias_gradient);
 
 		weight_gradient += temp_weight_gradient;
-		bias_gradient += temp_bias_gradient;
+		if(biased)
+			bias_gradient += temp_bias_gradient;
 
 		return;
 	}
@@ -175,17 +182,19 @@ private:
 		using W = scale::Wide<GradientT>;
 		StdTensor<W> const d = scale::wide(delta);
 		StdTensor<W> w = crop_weight_gradient(convolution2d_gradient(scale::wide(input), d, stride, padding, dilation, &w2), kernel_size, kernel_size);
-		StdTensor<W> b = (input.dim()>1 && input.shape()[0]>1) ? sum_first(sum_last2(d)) : sum_last2(d);
+		StdTensor<W> b = bias_gradient.empty() ? StdTensor<W>() : (input.dim()>1 && input.shape()[0]>1) ? sum_first(sum_last2(d)) : sum_last2(d);
 		w.set_exponent(delta.exponent() + input.exponent());
 		b.set_exponent(delta.exponent());
 
 		if(input.dim()>1 && input.shape()[0]>1) {
 			w /= input.shape()[0];
-			b /= input.shape()[0];
+			if(!b.empty())
+				b /= input.shape()[0];
 		}
 
 		weight_gradient += scale::plain<OptimizerT>(scale::scaled<GradientT>(w));
-		bias_gradient += scale::plain<OptimizerT>(scale::scaled<GradientT>(b));
+		if(!bias_gradient.empty())
+			bias_gradient += scale::plain<OptimizerT>(scale::scaled<GradientT>(b));
 	}
 
 	size_t in_channels;

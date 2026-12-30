@@ -24,13 +24,17 @@ public:
 		// TODO: throw error if rows != target size
 		// TODO: protect for dim!=2
 
+		// Summed in double, as in MSELoss and cross_entropy_loss
+		double acc = 0.0;
 		for(size_t i=0, j=0; i<rows; i++, j+=cols){
 			// Calculate loss
-			this->loss -= lossT( output[j+target[i]] );
+			acc -= static_cast<double>(output[j+target[i]]);
 		}
 
 		if(reduction == Reduction::Mean)
-			this->loss /= rows;
+			acc /= static_cast<double>(rows);
+
+		this->loss = lossT(acc);
 	}
 
 	StdTensor<T> derivative() {

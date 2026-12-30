@@ -25,6 +25,7 @@
 #include "matrix.hpp"
 #include "../activation/ReLU.hpp"
 #include "../activation/Sigmoid.hpp"
+#include "../layer/BatchNorm2d.hpp"
 #include "../layer/Conv2d.hpp"
 #include "../layer/Dropout.hpp"
 #include "../layer/Layer.hpp"
@@ -80,11 +81,13 @@ using Role = Scheme::Role;
 // What the layers with weights have in common
 class WeightedLayer : public Layer<float> {
 protected:
-	WeightedLayer(std::vector<size_t> const& shape, size_t const outputs) :
-		weight(shape), bias(outputs), weight_gradient(shape), bias_gradient(outputs), scheme(current_scheme()), number(scheme->layers++)
+	// biased=false: the weight alone, as before a batch normalization
+	WeightedLayer(std::vector<size_t> const& shape, size_t const outputs, bool const biased=true) :
+		weight(shape), bias(biased ? outputs : 0), weight_gradient(shape), bias_gradient(biased ? outputs : 0), scheme(current_scheme()), number(scheme->layers++)
 	{
 		this->register_parameter(weight, weight_gradient);
-		this->register_parameter(bias, bias_gradient);
+		if(biased)
+			this->register_parameter(bias, bias_gradient);
 		kaiming_uniform<float, float>(weight, std::sqrt(5.0f));
 		float const bound = 1 / std::sqrt(calculate_correct_fan<float, float>(weight, Mode::fan_in));
 		set_uniform<float, float>(bias, -bound, bound);
@@ -106,6 +109,8 @@ protected:
 
 	// delta: [batch][outputs][places]
 	void add_bias_gradient(StdTensor<float> const& delta) {
+		if(bias_gradient.empty())
+			return;
 		size_t const batch = delta.shape()[0], outputs = delta.shape()[1], places = delta.size() / (batch*outputs);
 		for(size_t o=0; o<outputs; o++) {
 			double sum = 0;
@@ -117,6 +122,8 @@ protected:
 	}
 
 	void add_bias(StdTensor<float>& y) const {
+		if(bias.empty())
+			return;
 		size_t const batch = y.shape()[0], outputs = y.shape()[1], places = y.size() / (batch*outputs);
 		parallel_for(batch, [&](size_t const b) {
 			for(size_t o=0; o<outputs; o++)
@@ -177,8 +184,8 @@ private:
 template <>
 class Conv2d<float, float, float, float> : public rounded::WeightedLayer {
 public:
-	Conv2d(size_t const _in, size_t const _out, size_t const _kernel, size_t const _stride=1, size_t const _padding=0, size_t const dilation=1) :
-		WeightedLayer({_out, _in, _kernel, _kernel}, _out), in(_in), out(_out), kernel(_kernel), stride(_stride), padding(_padding)
+	Conv2d(size_t const _in, size_t const _out, size_t const _kernel, size_t const _stride=1, size_t const _padding=0, size_t const dilation=1, bool const biased=true) :
+		WeightedLayer({_out, _in, _kernel, _kernel}, _out, biased), in(_in), out(_out), kernel(_kernel), stride(_stride), padding(_padding)
 	{
 		if(dilation!=1)
 			throw std::invalid_argument("[Conv2d<float>] no dilation");
@@ -286,6 +293,98 @@ inline void clear_where<float>(size_t const n, float* x, unsigned char const* ze
 }
 
 } // namespace arrays
+
+// Batch normalization in float32, as in LibTorch, with the sums in double. Nothing here is rounded
+template <>
+class BatchNorm2d<float, float, float, float> : public Layer<float> {
+public:
+	BatchNorm2d(size_t const _features, double const _eps=1e-5, double const _momentum=0.1) :
+		features(_features), eps(_eps), momentum(_momentum), gamma(_features), beta(_features), gamma_gradient(_features), beta_gradient(_features),
+		running_mean(_features, 0.0), running_variance(_features, 1.0), stddev(_features)
+	{
+		this->register_parameter(gamma, gamma_gradient);
+		this->register_parameter(beta, beta_gradient);
+		gamma.set(1.0f);
+		beta.set(0.0f);
+	}
+
+	StdTensor<float> forward(StdTensor<float> const& x) {
+		if(x.dim()!=4 || x.shape()[1]!=features)
+			throw std::invalid_argument("[BatchNorm2d<float>] expects [N, C, H, W] with C features");
+		batch = x.shape()[0];
+		places = x.shape()[2]*x.shape()[3];
+		size_t const M = batch*places;
+		StdTensor<float> y(x.shape());
+		bool const learns = Layer<float>::training;
+		x_norm = learns ? StdTensor<float>(x.shape()) : StdTensor<float>();
+		parallel_for(features, [&](size_t const c) {
+			double mean = running_mean[c], variance = running_variance[c];
+			if(learns) {
+				double sum = 0, squares = 0;
+				for(size_t b=0; b<batch; b++)
+					for(size_t p=0; p<places; p++)
+						sum += double(x[(b*features+c)*places+p]);
+				mean = sum / double(M);
+				for(size_t b=0; b<batch; b++)
+					for(size_t p=0; p<places; p++) {
+						double const d = double(x[(b*features+c)*places+p]) - mean;
+						squares += d*d;
+					}
+				variance = squares / double(M);
+				running_mean[c] = (1-momentum)*running_mean[c] + momentum*mean;
+				running_variance[c] = (1-momentum)*running_variance[c] + momentum*variance*double(M)/double(M>1 ? M-1 : 1);
+			}
+			double const s = std::sqrt(variance + eps);
+			if(learns)
+				stddev[c] = s;
+			for(size_t b=0; b<batch; b++)
+				for(size_t p=0; p<places; p++) {
+					size_t const i = (b*features+c)*places+p;
+					float const n = float((double(x[i]) - mean) / s);
+					if(learns)
+						x_norm[i] = n;
+					y[i] = n*gamma[c] + beta[c];
+				}
+		});
+		return y;
+	}
+
+	StdTensor<float> backward(StdTensor<float> const& delta) {
+		if(x_norm.empty() || delta.shape()!=x_norm.shape())
+			throw std::runtime_error("[BatchNorm2d<float>] backward() does not fit to the last forward() in training mode");
+		size_t const M = batch*places;
+		StdTensor<float> dx(delta.shape());
+		parallel_for(features, [&](size_t const c) {
+			double sum = 0, sum_norm = 0;
+			for(size_t b=0; b<batch; b++)
+				for(size_t p=0; p<places; p++) {
+					size_t const i = (b*features+c)*places+p;
+					sum += double(delta[i]);
+					sum_norm += double(delta[i])*double(x_norm[i]);
+				}
+			// the gradients of the parameters are means over the batch, as in the other layers
+			gamma_gradient[c] += float(sum_norm / double(batch));
+			beta_gradient[c] += float(sum / double(batch));
+			double const factor = double(gamma[c]) / (double(M)*stddev[c]);
+			for(size_t b=0; b<batch; b++)
+				for(size_t p=0; p<places; p++) {
+					size_t const i = (b*features+c)*places+p;
+					dx[i] = float(factor * (double(M)*double(delta[i]) - sum - double(x_norm[i])*sum_norm));
+				}
+		});
+		return dx;
+	}
+
+	std::vector<double> const& get_running_mean() const { return running_mean; }
+	std::vector<double> const& get_running_variance() const { return running_variance; }
+
+private:
+	size_t features;
+	double eps, momentum;
+	StdTensor<float> gamma, beta, gamma_gradient, beta_gradient, x_norm;
+	std::vector<double> running_mean, running_variance, stddev;
+	size_t batch = 0, places = 0;
+};
 
 template <>
 class Sigmoid<float, float> {

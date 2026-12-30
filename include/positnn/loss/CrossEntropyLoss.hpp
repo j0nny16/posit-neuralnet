@@ -33,6 +33,9 @@ public:
 		Quire<ForwardT::nbits, ForwardT::es> q;
 		ForwardT sum_forward;
 
+		// The reported loss is summed in double, as in MSELoss: in lossT the running sum stalls once a single loss falls
+		// below half its spacing, at 1024 for posit<16,1> and losses near 2. Training never uses this number
+		double acc = 0.0;
 		for(size_t i=0, j=0; i<batch_size; i++, j+=sample_size) {
 			ForwardT const& max = *std::max_element(output_begin+j, output_begin+j+sample_size);
 
@@ -51,11 +54,13 @@ public:
 
 			ForwardT const log_softmax = output[j+target[i]] - max - log(sum_forward);
 
-			this->loss -= lossT( log_softmax );
+			acc -= static_cast<double>(log_softmax);
 		}
 
 		if(reduction == Reduction::Mean)
-			this->loss /= batch_size;
+			acc /= static_cast<double>(batch_size);
+
+		this->loss = lossT(acc);
 	}	
 
 	StdTensor<BackwardT> derivative() override {
