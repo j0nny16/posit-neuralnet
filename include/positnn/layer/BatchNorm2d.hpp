@@ -32,6 +32,11 @@
 //      dgamma[c] = sum(delta * x_norm)
 //      dx = gamma[c] / (M*stddev[c]) * (M*delta - dbeta[c] - x_norm*dgamma[c])
 //
+//  All numbers that belong to a channel (mean, deviation, running statistics, gamma, beta and their gradients) are
+//  ForwardT or BackwardT by default. With 8 bits that hurts: a running mean stands still, as a tenth of a difference is
+//  less than its spacing, and M = 131072 does not fit into posit<8,1>. wide_channels() keeps these few numbers in
+//  OptimizerT, and every element is rounded once. scale_tensors() (tensor/scale.hpp) includes that.
+//
 //  The gradients of the parameters are divided by the batch size N, as in all layers here: the layers take
 //  the mean, not the losses. With POSITNN_CONV2D_GRADIENT_SUM they are sums, as those of Conv2d.
 // ============================================================================
@@ -45,7 +50,10 @@
 #include "Layer.hpp"
 #include "../tensor/channels.hpp"
 #include "../tensor/MixedTensor.hpp"
+#include "../tensor/scale.hpp"
 #include "../tensor/StdTensor.hpp"
+#include "../utils/arrays.hpp"
+#include "../utils/parallel.hpp"
 #include "../utils/Quire.hpp"
 
 // Namespaces
@@ -81,12 +89,28 @@ public:
 		running_variance.set(ForwardT(1));
 	}
 
+	// Numbers of a channel in OptimizerT. Before the first forward(). For elements of up to 16 bits, whose products are
+	// exact in double
+	void wide_channels(bool const on=true) {
+		if(on && (ForwardT::nbits>16 || BackwardT::nbits>16))
+			throw std::invalid_argument("[BatchNorm2d] wide_channels() is for elements of up to 16 bits");
+		wide = on;
+		wide_mean.assign(num_features, OptimizerT(0));
+		wide_variance.assign(num_features, OptimizerT(1));
+	}
+
+	void scale_tensors(bool const on=true) override {
+		Layer<OptimizerT>::scale_tensors(on);
+		if(on && !wide)
+			wide_channels();
+	}
+
 	// -----------------------------------------------------------------------
 	//  Forward
 	// -----------------------------------------------------------------------
 	StdTensor<ForwardT> forward(StdTensor<ForwardT> const& x) {
-		if(x.exponent() != 0)
-			throw std::invalid_argument("[BatchNorm2d] does not know scales of tensors (scale.hpp)");
+		if(x.exponent() != 0 && !wide)
+			throw std::invalid_argument("[BatchNorm2d] needs scale_tensors() for a tensor with a scale (scale.hpp)");
 		if(x.dim() != 4)
 			throw std::invalid_argument("BatchNorm2d expects a 4D tensor [N,C,H,W]");
 		if(x.shape()[1] != num_features)
@@ -95,6 +119,9 @@ public:
 		batch      = x.shape()[0];
 		spatial    = x.shape()[2] * x.shape()[3];
 		size_t const M = batch * spatial;
+
+		if(wide)
+			return forward_wide(x);
 
 		StdTensor<ForwardT> y(x.shape());
 
@@ -154,6 +181,9 @@ public:
 
 		size_t const M = batch * spatial;
 
+		if(wide)
+			return backward_wide(delta);
+
 		// Channel sums: sum(delta) and sum(delta*x_norm). These are the gradients of
 		// beta and gamma before the mean, so they are computed once and then reused
 		// for the input gradient.
@@ -210,6 +240,7 @@ public:
 	// -----------------------------------------------------------------------
 	template <typename PositFile=OptimizerT>
 	void write(std::ostream& out) {
+		only_narrow();
 		Layer<OptimizerT>::template write<PositFile>(out);
 		running_mean.template write<PositFile>(out);
 		running_variance.template write<PositFile>(out);
@@ -217,6 +248,7 @@ public:
 
 	template <typename PositFile=OptimizerT>
 	void read(std::istream& in) {
+		only_narrow();
 		Layer<OptimizerT>::template read<PositFile>(in);
 		running_mean.template read<PositFile>(in);
 		running_variance.template read<PositFile>(in);
@@ -233,14 +265,21 @@ public:
 	// eval() mode than it did before saving.
 	template <typename PositFile=OptimizerT>
 	void write_running(std::ostream& out) {
+		only_narrow();
 		running_mean.template write<PositFile>(out);
 		running_variance.template write<PositFile>(out);
 	}
 
 	template <typename PositFile=OptimizerT>
 	void read_running(std::istream& in) {
+		only_narrow();
 		running_mean.template read<PositFile>(in);
 		running_variance.template read<PositFile>(in);
+	}
+
+	void only_narrow() const {
+		if(wide)
+			throw std::logic_error("[BatchNorm2d] saving is not there yet for wide_channels()");
 	}
 
 	// Access for tests and for importing PyTorch buffers.
@@ -248,6 +287,154 @@ public:
 	StdTensor<ForwardT>& get_running_variance() { return running_variance; }
 
 private:
+	// -----------------------------------------------------------------------
+	//  With the numbers of a channel in OptimizerT. The elements are taken as doubles, exactly. Sums of them and of
+	//  their products are exact as well, unless they span more than 53 bits. std::fma, so that every compiler and
+	//  processor computes the same
+	// -----------------------------------------------------------------------
+	static OptimizerT kept(double const x) { return OptimizerT(x); }
+
+	// function(c, from, n): n elements from flat index `from` on, all of channel c. Channels in parallel
+	template <typename Function>
+	void for_channels(Function&& function) const {
+		parallel_for(num_features, [&](size_t const c) {
+			for(size_t n=0; n<batch; n++)
+				function(c, (n*num_features + c) * spatial, spatial);
+		});
+	}
+
+	// A tensor from value(c, x[i], i) for all elements. scaled: with the exponent that suits it, like scale::scaled
+	template <typename To, typename T, typename Value>
+	StdTensor<To> elements(StdTensor<T> const& x, int exponent, bool const scaled, Value&& value) const {
+		size_t constexpr part = 1024;
+		if(scaled) {
+			std::vector<double> squares(num_features);
+			for_channels([&](size_t const c, size_t const from, size_t const n) {
+				double v[part];
+				for(size_t at=0; at<n; at+=part) {
+					size_t const m = std::min(part, n-at);
+					arrays::convert(m, x.data()+from+at, v);
+					double sum = 0;
+					for(size_t i=0; i<m; i++) {
+						double const y = value(c, v[i], from+at+i);
+						sum = std::fma(y, y, sum);
+					}
+					squares[c] += sum;
+				}
+			});
+			double sum = 0;
+			for(double const s : squares)
+				sum += s;
+			if(sum>0 && std::isfinite(sum))
+				exponent = static_cast<int>(std::lround(std::log2(std::sqrt(sum/double(x.size())) / scale::target)));
+		}
+		double const factor = std::ldexp(1.0, -exponent);
+		StdTensor<To> y(x.shape());
+		for_channels([&](size_t const c, size_t const from, size_t const n) {
+			double v[part];
+			for(size_t at=0; at<n; at+=part) {
+				size_t const m = std::min(part, n-at);
+				arrays::convert(m, x.data()+from+at, v);
+				for(size_t i=0; i<m; i++)
+					v[i] = value(c, v[i], from+at+i) * factor;
+				arrays::convert(m, v, y.data()+from+at);
+			}
+		});
+		y.set_exponent(exponent);
+		return y;
+	}
+
+	StdTensor<ForwardT> forward_wide(StdTensor<ForwardT> const& x) {
+		bool const learns = Layer<OptimizerT>::training || !track_running_stats;
+		double const M = double(batch*spatial), unit = std::ldexp(1.0, x.exponent());
+		std::vector<double> mean_c(num_features), deviation(num_features), factor(num_features), shift(num_features);
+		if(learns) {
+			std::vector<double> sums(num_features), squares(num_features);
+			for_channels([&](size_t const c, size_t const from, size_t const n) {
+				size_t constexpr part = 1024;
+				double v[part], sum = 0, square = 0;
+				for(size_t at=0; at<n; at+=part) {
+					size_t const m = std::min(part, n-at);
+					arrays::convert(m, x.data()+from+at, v);
+					for(size_t i=0; i<m; i++) {
+						sum += v[i];
+						square = std::fma(v[i], v[i], square);
+					}
+				}
+				sums[c] += sum;
+				squares[c] += square;
+			});
+			double const m = momentum, bessel = (M>1) ? M/(M-1) : 1;
+			for(size_t c=0; c<num_features; c++) {
+				double const mu = sums[c]/M;
+				double const variance = std::fmax(std::fma(-mu, mu, squares[c]/M), 0.0) * unit*unit;
+				mean_c[c] = double(kept(mu*unit));
+				deviation[c] = double(kept(std::sqrt(variance + eps)));
+				if(track_running_stats) {
+					wide_mean[c] = kept(std::fma(1-m, double(wide_mean[c]), m*mean_c[c]));
+					wide_variance[c] = kept(std::fma(1-m, double(wide_variance[c]), m*(variance*bessel)));
+				}
+			}
+		}
+		else for(size_t c=0; c<num_features; c++) {
+			mean_c[c] = double(wide_mean[c]);
+			deviation[c] = double(kept(std::sqrt(double(wide_variance[c]) + eps)));
+		}
+		StdTensor<OptimizerT> const& g = gamma.get_optimizer();
+		StdTensor<OptimizerT> const& b = beta.get_optimizer();
+		for(size_t c=0; c<num_features; c++) {
+			factor[c] = double(kept((affine ? double(g[c]) : 1.0) / deviation[c]));
+			shift[c] = affine ? double(b[c]) : 0.0;
+		}
+
+		bool const scaling = Layer<OptimizerT>::scaling;
+		wide_deviation = deviation;
+		x_norm = learns ? elements<BackwardT>(x, 0, scaling, [&](size_t const c, double const v, size_t) { return std::fma(v, unit, -mean_c[c]) / deviation[c]; })
+						: StdTensor<BackwardT>();
+		return elements<ForwardT>(x, 0, scaling, [&](size_t const c, double const v, size_t) { return std::fma(std::fma(v, unit, -mean_c[c]), factor[c], shift[c]); });
+	}
+
+	StdTensor<BackwardT> backward_wide(StdTensor<BackwardT> const& delta) {
+		double const M = double(batch*spatial), unit = std::ldexp(1.0, x_norm.exponent());
+		std::vector<double> sums(num_features), products(num_features), factor(num_features);
+		for_channels([&](size_t const c, size_t const from, size_t const n) {
+			size_t constexpr part = 1024;
+			double d[part], v[part], sum = 0, product = 0;
+			for(size_t at=0; at<n; at+=part) {
+				size_t const m = std::min(part, n-at);
+				arrays::convert(m, delta.data()+from+at, d);
+				arrays::convert(m, x_norm.data()+from+at, v);
+				for(size_t i=0; i<m; i++) {
+					sum += d[i];
+					product = std::fma(d[i], v[i], product);
+				}
+			}
+			sums[c] += sum;
+			products[c] += product;
+		});
+#ifdef POSITNN_CONV2D_GRADIENT_SUM		// with scales the other layers always take the mean
+		double const samples = Layer<OptimizerT>::scaling ? double(batch) : 1.0;
+#else
+		double const samples = double(batch);
+#endif
+		// both sums without the exponent of delta: that of the result gets it
+		for(size_t c=0; c<num_features; c++) {
+			sums[c] = double(kept(sums[c]/M));
+			products[c] = double(kept(products[c]*unit/M));
+			factor[c] = double(kept((affine ? double(gamma.get_optimizer()[c]) : 1.0) / wide_deviation[c]));
+			if(affine) {
+				beta_gradient[c] += kept(std::ldexp(sums[c]*M/samples, delta.exponent()));
+				gamma_gradient[c] += kept(std::ldexp(products[c]*M/samples, delta.exponent()));
+			}
+		}
+		BackwardT const* const norm = x_norm.data();
+		StdTensor<BackwardT> dx = elements<BackwardT>(delta, 0, Layer<OptimizerT>::scaling, [&](size_t const c, double const d, size_t const i) {
+			return factor[c] * std::fma(-double(norm[i])*unit, products[c], d - sums[c]);
+		});
+		dx.set_exponent(dx.exponent() + delta.exponent());
+		return dx;
+	}
+
 	// Channel of a flat index under layout [N, C, H, W]
 	inline size_t channel_of(size_t i) const {
 		return (i / spatial) % num_features;
@@ -396,6 +583,12 @@ private:
 	StdTensor<ForwardT>  mean;
 	StdTensor<ForwardT>  stddev;
 	StdTensor<BackwardT> x_norm;
+
+	bool wide = false;							// see wide_channels()
+	std::vector<OptimizerT> wide_mean;
+	std::vector<OptimizerT> wide_variance;
+	std::vector<double> wide_deviation;
+
 	size_t batch   = 0;
 	size_t spatial = 0;
 };
