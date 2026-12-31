@@ -7,7 +7,10 @@
 
 // General headers
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 // Custom headers
@@ -95,6 +98,30 @@ void channel_sums(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es
 	});
 }
 
+// d = a*alpha + b*beta + gamma, rounded once, for up to 1024 elements. The products of posits with up to 16 bits are exact
+// in double. If the sums are exact too, only the conversion to a posit rounds. If one of them is not, or not a number, the
+// result is false and d is not written
+template <unsigned nbits, unsigned es>
+bool combine_exactly(size_t const n, posit<nbits, es> const* a, double const alpha, posit<nbits, es> const* b, double const beta, double const gamma, posit<nbits, es>* d) {
+	static_assert(nbits <= 16);
+	double x[1024], y[1024];
+	batch::convert(n, a, x);
+	batch::convert(n, b, y);
+	uint64_t wrong = 0;
+	for(size_t i=0; i<n; i++) {
+		// the errors of both sums, as in Knuth's TwoSum: all bits are zero only if both sums are exact numbers
+		double const p = x[i]*alpha, q = y[i]*beta;
+		double const s = p+q, s_q = s-p, error_s = (p-(s-s_q)) + (q-s_q);
+		double const t = s+gamma, t_g = t-s, error_t = (s-(t-t_g)) + (gamma-t_g);
+		wrong |= std::bit_cast<uint64_t>(std::abs(error_s) + std::abs(error_t));
+		x[i] = t;
+	}
+	if(wrong != 0)
+		return false;
+	batch::convert(n, x, d);
+	return true;
+}
+
 // d = (a*alpha + b*beta[c] + gamma[c]) * factor[c], where the sum is rounded once and the product again
 template <unsigned nbits, unsigned es>
 void combine(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es> const alpha, posit<nbits, es> const* b, posit<nbits, es> const* beta,
@@ -108,11 +135,21 @@ void combine(	Channels const& C, posit<nbits, es> const* a, posit<nbits, es> con
 	for_runs(C, [&](size_t const c, size_t const run){
 		Posit const row[2] = {alpha, beta[c]};
 		ptrdiff_t const first = 0, both[2] = {0, 1}, other[2] = {0, static_cast<ptrdiff_t>(part)};
-		std::vector<Posit> terms(2*part), addend(part, gamma[c]);
+		std::vector<Posit> terms, addend;
 
 		for(size_t from=0; from<C.pixels; from+=part) {
 			size_t const count = std::min(part, C.pixels-from);
 			Posit* const to = d+run+from;
+			if constexpr(nbits <= 16) {
+				if(combine_exactly(count, a+run+from, static_cast<double>(alpha), b+run+from, static_cast<double>(beta[c]), static_cast<double>(gamma[c]), to)) {
+					batch::mul(count, to, factor[c], to);
+					continue;
+				}
+			}
+			if(terms.empty()) {
+				terms.resize(2*part);
+				addend.assign(part, gamma[c]);
+			}
 			std::copy_n(a+run+from, count, terms.data());
 			std::copy_n(b+run+from, count, terms.data()+part);
 			bool done = false;
